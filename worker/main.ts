@@ -481,7 +481,7 @@ export function chatPath(worktreeId: unknown): string {
  * Orca's built-in chats on this machine from `orca agent list --json`: chats of the focused
  * workspace first, then the most recently active. Terminals are left to `listTerminalAgents`.
  */
-export function parseChats(json: unknown, focusedPath: string): AgentTarget[] {
+export function parseChats(json: unknown, focusedPath: string, focusedId?: string): AgentTarget[] {
   const list = (json as { result?: { agents?: unknown } })?.result?.agents
   if (!Array.isArray(list)) return []
   const focus = normPath(focusedPath)
@@ -496,7 +496,7 @@ export function parseChats(json: unknown, focusedPath: string): AgentTarget[] {
       agent: typeof c.agent === 'string' ? c.agent : 'agent',
       workspace: typeof c.workspace === 'string' ? c.workspace : '',
       state: (typeof c.state === 'string' && states.has(c.state) ? c.state : 'done') as AgentState,
-      inFocus: focus !== '' && normPath(chatPath(c.worktreeId)) === focus,
+      inFocus: (Boolean(focusedId) && c.worktreeId === focusedId) || (focus !== '' && normPath(chatPath(c.worktreeId)) === focus),
       updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : 0,
       path: chatPath(c.worktreeId)
     }))
@@ -572,7 +572,7 @@ async function listChats(orca: OrcaWorkerApi): Promise<Array<AgentTarget & { pat
   for (const c of Array.isArray(list) ? list : []) {
     if (typeof c?.orcaSessionId === 'string') paths.set(`chat:${c.orcaSessionId}`, chatPath(c.worktreeId))
   }
-  return parseChats(json, focused.root?.path ?? '').map((t) => ({ ...t, path: paths.get(t.id) ?? '' }))
+  return parseChats(json, focused.root?.path ?? '', focused.root?.id).map((t) => ({ ...t, path: paths.get(t.id) ?? '' }))
 }
 
 /** Every place a question can go: built-in chats and agent terminals, best first. */
@@ -597,7 +597,9 @@ async function askChat(orca: OrcaWorkerApi, id: string, prompt: string): Promise
   let focused = false
   try {
     const { workspaces } = await orca.host.call('workspace.list', {})
-    const ws = workspaces.find((w) => normPath(w.path) === normPath(chat.path))
+    const ws = workspaces.find((w) =>
+      (w.hostId === null || w.hostId === 'local') && (w.id === chat.path || normPath(w.path) === normPath(chat.path))
+    )
     if (ws) focused = (await orca.host.call('workspace.open', { workspaceId: ws.id })).opened === true
   } catch {
     focused = false // the message was still sent
@@ -631,6 +633,31 @@ async function focusedRoot(orca: OrcaWorkerApi, rootId: string, opened: Map<stri
     throw refuse('not_permitted', 'Only the workspace focused in Orca can be read. Reopen the panel.')
   }
   return root
+}
+
+async function editFile(orca: OrcaWorkerApi, root: Root, path: string): Promise<{ opened: true }> {
+  const file = await safeFile(root.path, path)
+  if (!(await stat(file)).isFile()) throw refuse('invalid_params', 'Not a file.')
+
+  const { workspaces } = await orca.host.call('workspace.list', {})
+  const candidates = workspaces
+    .filter((workspace) => workspace.hostId === null || workspace.hostId === 'local')
+    .map((workspace) => ({
+      workspace,
+      path: relative(workspace.path, workspace.id === root.id ? resolve(root.path, path) : file)
+    }))
+    .filter(({ path: rel }) => rel !== '' && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
+    .sort((a, b) => b.workspace.path.length - a.workspace.path.length)
+
+  const target = candidates.find(({ workspace }) => workspace.id === root.id) ?? candidates[0]
+  if (!target) throw refuse('not_permitted', 'Open the folder as a workspace in Orca to edit this file.')
+
+  const workspaceId = target.workspace.id
+  if (workspaceId !== root.id) {
+    const context = await orca.host.call('workspace.readContext', {})
+    if (context?.workspaceId !== workspaceId) await orca.host.call('workspace.open', { workspaceId })
+  }
+  return orca.host.call('editor.open', { workspaceId, path: target.path.split(sep).join('/') })
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -684,6 +711,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const root = await focusedRoot(orca, rootId, opened)
     return listDir(root.path, path)
   })
+
+  orca.panels.handle('lev.edit', async ({ rootId, path }) =>
+    editFile(orca, await focusedRoot(orca, rootId, opened), path)
+  )
 
   orca.panels.handle('lev.read', async ({ rootId, path, offset }) => {
     const root = await focusedRoot(orca, rootId, opened)

@@ -1,13 +1,16 @@
 /**
- * "Ask AI" dialog: the user types a question about the code they right-clicked, picks an agent
+ * "Ask AI" dialog: the user types a question about selected code or paths, then picks an agent
  * running in an Orca terminal, and Enter sends the question with the code to that agent (Enter is
  * pressed for them) and shows the agent's pane. Uses the viewer's dialog styles.
  */
 import '../shared/protocol'
 import type { AgentTarget } from '../shared/protocol'
 import type { CodeContext } from '../editor/viewer'
-import { buildPrompt } from './prompt'
+import { buildPathPrompt, buildPrompt, pathReferences, type PathReference } from './prompt'
 import { icon } from '../shared/icons'
+import { closeTreeMenu, showTreeMenu, type MenuItem } from './treemenu'
+import { fillPromptVariables } from './prompt-variable-dialog'
+import { loadPromptTemplates, MAX_PROMPT_NAME, personalPrompts, promptSamples, savePromptTemplate, type PromptTemplate, type SavedPromptEntry } from './prompt-library'
 
 const style = document.createElement('style')
 style.textContent = `
@@ -22,6 +25,15 @@ style.textContent = `
 .ask .target { display: flex; gap: 6px; align-items: center; }
 .ask .target select { flex: 1; min-width: 0; }
 .ask .target { color: var(--orca-muted-foreground, #aaa); }
+.ask .prompt-tools, .ask .prompt-save-controls { display: flex; align-items: center; gap: 6px; }
+.ask .prompt-tools select, .ask .prompt-save-controls input { flex: 1; min-width: 0; }
+.ask .prompt-tools button, .ask .prompt-save-controls button { flex: none; white-space: nowrap; }
+.ask .prompt-save-controls input { padding: 0 8px; }
+.ask .prompt-error { color: var(--orca-destructive, #dc2626); font-size: 12px; }
+.ask .tree-menu { box-sizing: border-box; min-width: min(220px, calc(100vw - 8px)); max-width: min(360px, calc(100vw - 8px));
+  max-height: calc(100vh - 8px); overflow-y: auto; }
+.ask .tree-menu .menu-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ask .prompt-error:empty { display: none; }
 .ask .ai-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: #fff;
   background: linear-gradient(135deg, #8b5cf6, #3b82f6); }
 .ask .send-ico { display: grid; place-items: center; }
@@ -50,12 +62,30 @@ const targetSelect = h('select', { title: 'Orca chat or AI agent terminal; the f
 const reloadBtn = h('button', { type: 'button', className: 'icon-btn', title: 'Look for open chats and agents again' }, icon('refresh-cw', 15))
 const none = h('div', { className: 'none', hidden: true })
 const question = h('textarea', {
+  title: 'Right-click or press Shift+F10 for saved prompts',
   placeholder: 'Your question… (Enter to send, Shift+Enter for a new line)',
   spellcheck: false
 })
-const result = h('span', { className: 'result' })
+const promptSelect = h('select', { title: 'Choose a saved prompt or sample' })
+promptSelect.setAttribute('aria-label', 'Saved prompts')
+const savePromptBtn = h('button', { type: 'button', textContent: 'Save prompt…' })
+savePromptBtn.setAttribute('aria-controls', 'ask-prompt-save')
+savePromptBtn.setAttribute('aria-expanded', 'false')
+const promptName = h('input', { type: 'text', placeholder: 'Prompt name', maxLength: MAX_PROMPT_NAME, required: true })
+promptName.setAttribute('aria-label', 'Prompt name')
+promptName.setAttribute('aria-describedby', 'ask-prompt-error')
+const promptError = h('div', { id: 'ask-prompt-error', className: 'prompt-error', role: 'alert' })
+const confirmSaveBtn = h('button', { type: 'submit', textContent: 'Save' })
+const cancelSaveBtn = h('button', { type: 'button', textContent: 'Cancel' })
+const savePromptForm = h(
+  'form',
+  { id: 'ask-prompt-save', hidden: true },
+  h('div', { className: 'prompt-save-controls' }, promptName, confirmSaveBtn, cancelSaveBtn),
+  promptError
+)
+const result = h('span', { className: 'result', role: 'status' })
 const cancelBtn = h('button', { type: 'button', textContent: 'Cancel' })
-const copyBtn = h('button', { type: 'button', title: 'Copy the question and code to paste anywhere' }, icon('copy', 14), 'Copy prompt')
+const copyBtn = h('button', { type: 'button', title: 'Copy the question and context to paste anywhere' }, icon('copy', 14), 'Copy prompt')
 const sendBtn = h('button', { type: 'button', className: 'primary' })
 const sendLabel = h('span', { textContent: 'Send' })
 const sendIcon = h('span', { className: 'send-ico' })
@@ -71,20 +101,55 @@ const dialog = h(
     preview,
     h('label', { className: 'target' }, icon('message-square-text', 15), targetSelect, reloadBtn),
     none,
-    question
+    h('div', { className: 'prompt-tools' }, promptSelect, savePromptBtn),
+    question,
+    savePromptForm
   ),
   h('footer', {}, result, copyBtn, cancelBtn, sendBtn)
 )
 dialog.setAttribute('role', 'dialog')
 dialog.setAttribute('aria-modal', 'true')
-dialog.setAttribute('aria-label', 'Ask AI about the code')
+dialog.setAttribute('aria-label', 'Ask AI')
 const overlay = h('div', { className: 'overlay', hidden: true }, dialog)
 document.body.append(overlay)
 
-let context: CodeContext | null = null
-let filePath = ''
+let composePrompt: (question: string) => string = () => ''
+let returnFocus: HTMLElement | null = null
 let lastTarget: string | null = null
 let sending = false
+let savingPrompt = false
+let savedPrompts: SavedPromptEntry[] = []
+
+function renderPromptList(): void {
+  const builtIn = promptSamples(savedPrompts)
+  const personal = personalPrompts(savedPrompts)
+  const samples = h('optgroup', { label: 'Samples' }, ...builtIn.map(({ name }, index) =>
+    h('option', { value: String(index), textContent: name })
+  ))
+  promptSelect.replaceChildren(h('option', { value: '', textContent: 'Choose a prompt…' }), samples)
+  if (personal.length) {
+    promptSelect.append(h('optgroup', { label: 'Saved prompts' }, ...personal.map(({ name }, index) =>
+      h('option', { value: String(builtIn.length + index), textContent: name })
+    )))
+  }
+}
+
+async function loadSavedPrompts(): Promise<void> {
+  try {
+    const templates = await loadPromptTemplates()
+    if (savingPrompt) return
+    savedPrompts = templates
+  } catch (err) {
+    if (!overlay.hidden && !savingPrompt) showResult('Could not load saved prompts: ' + errorText(err))
+  }
+  renderPromptList()
+}
+
+function hideSavePromptForm(): void {
+  savePromptForm.hidden = true
+  savePromptBtn.setAttribute('aria-expanded', 'false')
+  promptError.textContent = ''
+}
 
 /**
  * Copies through the worker: the panel frame is sandboxed and refuses the Clipboard API, which
@@ -103,7 +168,7 @@ export async function copyText(text: string): Promise<void> {
 const errorText = (err: unknown): string =>
   err instanceof Error ? err.message : typeof err === 'object' && err && 'message' in err ? String(err.message) : String(err)
 
-const agentLabel = (a: AgentTarget): string => {
+export const agentLabel = (a: AgentTarget): string => {
   const state = a.state === 'working' ? 'busy' : a.state === 'done' || a.state === 'waiting' ? 'ready' : 'needs you'
   const where = a.kind === 'chat' ? 'Chat' : 'Terminal'
   const ws = a.workspace && !a.inFocus ? ` · ${a.workspace}` : ''
@@ -129,7 +194,7 @@ async function loadAgents(): Promise<void> {
     if (agents.length === 0) {
       none.hidden = false
       none.textContent =
-        'No Orca chat or AI agent is open. Open a chat (or start Claude Code, Codex, … in a terminal) and press ↻; until then Enter copies the question with the code to paste anywhere.'
+        'No Orca chat or AI agent is open. Open a chat (or start Claude Code, Codex, … in a terminal) and press ↻; until then Enter copies the question and context to paste anywhere.'
     }
   } catch (err) {
     none.hidden = false
@@ -142,7 +207,11 @@ function updateButtons(): void {
   const hasTarget = Boolean(targetSelect.value)
   sendLabel.textContent = hasTarget ? 'Send' : 'Copy'
   sendIcon.replaceChildren(icon(hasTarget ? 'send' : 'copy', 14))
-  sendBtn.disabled = sending || !question.value.trim()
+  const blank = !question.value.trim()
+  sendBtn.disabled = sending || blank
+  copyBtn.disabled = sending
+  savePromptBtn.disabled = sending || savingPrompt || blank
+  confirmSaveBtn.disabled = savingPrompt || blank
 }
 
 function showResult(text: string, ok = false): void {
@@ -150,42 +219,58 @@ function showResult(text: string, ok = false): void {
   result.classList.toggle('ok', ok)
 }
 
-async function copyPrompt(): Promise<boolean> {
+async function copyPrompt(): Promise<void> {
+  if (sending) return
+  sending = true
+  updateButtons()
   try {
-    await copyText(prompt())
+    const filled = await fillPromptVariables(question.value, 'Copy prompt')
+    if (filled === null) return
+    await copyText(composePrompt(filled.text))
     showResult('Copied. Paste it into the chat (Ctrl+V) and press Enter.', true)
-    return true
   } catch (err) {
     showResult(`Copy failed: ${errorText(err)}`)
-    return false
+  } finally {
+    sending = false
+    updateButtons()
+    question.focus()
   }
 }
 
-function prompt(): string {
-  if (!context) return ''
-  return buildPrompt({
-    question: question.value,
-    file: filePath,
-    startLine: context.startLine,
-    endLine: context.endLine,
-    code: context.text,
-    selection: context.selection,
-    encoding: context.encoding,
-    language: context.language
-  })
+export function openAskPaths(entries: PathReference[], from: HTMLElement | null): void {
+  composePrompt = (text) => buildPathPrompt(text, entries)
+  meta.textContent = (entries.length === 1 ? '1 selected item' : entries.length + ' selected items') + ' · Paths only'
+  preview.textContent = pathReferences(entries)
+  showAsk(from)
 }
 
 /** Opens the dialog for the code the user right-clicked; `path` is the file's full path. */
 export function openAsk(code: CodeContext, path: string): void {
-  context = code
-  filePath = path
+  composePrompt = (text) => buildPrompt({
+    question: text,
+    file: path,
+    startLine: code.startLine,
+    endLine: code.endLine,
+    code: code.text,
+    selection: code.selection,
+    encoding: code.encoding,
+    language: code.language
+  })
   const lines =
     code.startLine === code.endLine ? `line ${code.startLine + 1}` : `lines ${code.startLine + 1}–${code.endLine + 1}`
   meta.textContent = `${path} · ${lines} · ${code.encoding}`
-  meta.title = meta.textContent
   const shown = code.text.split('\n')
   preview.textContent =
     shown.slice(0, PREVIEW_LINES).join('\n') + (shown.length > PREVIEW_LINES ? `\n… (${shown.length - PREVIEW_LINES} more lines)` : '')
+  showAsk(document.activeElement instanceof HTMLElement ? document.activeElement : null)
+}
+
+function showAsk(from: HTMLElement | null): void {
+  returnFocus = from
+  meta.title = meta.textContent
+  hideSavePromptForm()
+  renderPromptList()
+  void loadSavedPrompts()
   showResult('')
   overlay.hidden = false
   question.focus()
@@ -194,7 +279,10 @@ export function openAsk(code: CodeContext, path: string): void {
 }
 
 function close(): void {
+  closeTreeMenu()
   overlay.hidden = true
+  returnFocus?.focus()
+  returnFocus = null
 }
 
 async function send(): Promise<void> {
@@ -208,23 +296,108 @@ async function send(): Promise<void> {
   }
   sending = true
   updateButtons()
-  showResult('Sending…')
   try {
-    await orca.plugin.request('lev.ask', { targetId, prompt: prompt() })
+    const filled = await fillPromptVariables(question.value, 'Send prompt')
+    if (filled === null) return
+    showResult('Sending…')
+    await orca.plugin.request('lev.ask', { targetId, prompt: composePrompt(filled.text) })
     lastTarget = targetId
     question.value = ''
+    returnFocus = null
     close()
   } catch (err) {
     showResult(`Not sent: ${errorText(err)}`)
   } finally {
     sending = false
     updateButtons()
+    if (!overlay.hidden) question.focus()
   }
 }
+
+promptSelect.addEventListener('change', () => {
+  if (!promptSelect.value) return
+  const template = [...promptSamples(savedPrompts), ...personalPrompts(savedPrompts)][Number(promptSelect.value)]
+  if (!template) return
+  question.value = template.text
+  promptSelect.value = ''
+  question.focus()
+  updateButtons()
+})
+
+savePromptBtn.addEventListener('click', () => {
+  if (!savePromptForm.hidden) {
+    hideSavePromptForm()
+    return
+  }
+  promptName.value = ''
+  savePromptForm.hidden = false
+  savePromptBtn.setAttribute('aria-expanded', 'true')
+  promptName.focus()
+})
+
+cancelSaveBtn.addEventListener('click', () => {
+  hideSavePromptForm()
+  savePromptBtn.focus()
+})
+
+savePromptForm.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  if (confirmSaveBtn.disabled) return
+  const name = promptName.value
+  const text = question.value
+  savingPrompt = true
+  updateButtons()
+  promptError.textContent = ''
+  try {
+    savedPrompts = await savePromptTemplate(name, text)
+    renderPromptList()
+    if (!savePromptForm.hidden && !overlay.hidden) {
+      hideSavePromptForm()
+      showResult('Prompt saved.', true)
+      promptSelect.focus()
+    }
+  } catch (err) {
+    promptError.textContent = errorText(err)
+    if (!savePromptForm.hidden && !overlay.hidden) promptName.focus()
+  } finally {
+    savingPrompt = false
+    updateButtons()
+  }
+})
+
+function openPromptMenu(x: number, y: number): void {
+  const start = question.selectionStart
+  const end = question.selectionEnd
+  const menuItem = (template: PromptTemplate): MenuItem => ({
+    label: template.name,
+    icon: 'file-text',
+    run: () => {
+      question.setRangeText(template.text, start, end, 'end')
+      question.focus()
+      updateButtons()
+    }
+  })
+  const items: MenuItem[] = personalPrompts(savedPrompts).map(menuItem)
+  if (items.length > 0) items.push('sep')
+  items.push(...promptSamples(savedPrompts).map(menuItem))
+  showTreeMenu(x, y, 'Prompts', items, question, dialog)
+}
+
+question.addEventListener('contextmenu', (event) => {
+  if (event.shiftKey) return
+  event.preventDefault()
+  openPromptMenu(event.clientX, event.clientY)
+})
 
 question.addEventListener('input', updateButtons)
 targetSelect.addEventListener('change', updateButtons)
 question.addEventListener('keydown', (e) => {
+  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+    e.preventDefault()
+    const bounds = question.getBoundingClientRect()
+    openPromptMenu(bounds.left, bounds.top)
+    return
+  }
   // isComposing: Enter that confirms Japanese or Vietnamese IME input must not send.
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
@@ -235,7 +408,10 @@ dialog.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     e.preventDefault()
     e.stopPropagation()
-    close()
+    if (!savePromptForm.hidden) {
+      hideSavePromptForm()
+      savePromptBtn.focus()
+    } else close()
   }
 })
 sendBtn.addEventListener('click', () => void send())

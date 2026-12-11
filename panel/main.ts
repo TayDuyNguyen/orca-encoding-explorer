@@ -11,7 +11,9 @@ import { RecentStore } from './recent'
 import { icon, type IconName } from '../shared/icons'
 import { fileImg, folderImg, isBinaryName, setIconLoader } from './filekinds'
 import { GIT_LABEL, GitDecor, type GitCode } from '../shared/git'
-import { copyText, openAsk } from './ask'
+import { copyText, openAsk, openAskPaths } from './ask'
+import type { PathReference } from './prompt'
+import { openPromptLibrary } from './prompt-library-view'
 import { attachSuggest, type Suggestion } from './suggest'
 import { ancestors, buildTree, visibleRows, type Folder, type Row } from './tree'
 import { nameProblem, stemRange } from './names'
@@ -24,11 +26,13 @@ html, body { height: 100%; }
 .pane { display: flex; flex-direction: column; height: 100vh; }
 .pane > [hidden] { display: none !important; }
 .files { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.files-head { display: grid; gap: 8px; padding: 10px 10px 8px; border-bottom: 1px solid var(--orca-border, #333);
+.files-head { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 10px 8px; border-bottom: 1px solid var(--orca-border, #333);
   background: var(--orca-card, #252526); }
 .files-head .row1 { display: flex; gap: 4px; align-items: center; }
 .path-input { font-family: var(--orca-font-mono, ui-monospace, Consolas, monospace); font-size: 12px; }
 .path-input[aria-invalid="true"] { border-color: var(--orca-destructive, #c33) !important; }
+.ws-source-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ws-source-row .icon-btn { margin-left: auto; flex: none; }
 .ws-source { display: flex; align-items: center; gap: 6px; min-height: 16px; font-size: 11px;
   color: var(--orca-muted-foreground, #aaa); overflow: hidden; white-space: nowrap; }
 .ws-source .txt { overflow: hidden; text-overflow: ellipsis; }
@@ -36,7 +40,7 @@ html, body { height: 100%; }
 .ws-source.error { color: var(--orca-destructive, #f66); }
 .files-meta { display: flex; align-items: center; gap: 6px; color: var(--orca-muted-foreground, #aaa); font-size: 11px; }
 .files-meta:empty { display: none; }
-.list { flex: 1; overflow: auto; padding: 4px 0 12px; }
+.list { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 12px; }
 
 /* Explorer rows */
 .trow { position: relative; display: flex; align-items: center; gap: 6px; width: calc(100% - 8px); height: 24px;
@@ -45,6 +49,10 @@ html, body { height: 100%; }
 .trow:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 7%, transparent); }
 .trow:focus-visible { outline: 1px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
 .trow.current { background: color-mix(in srgb, var(--orca-primary, #0e639c) 28%, transparent); }
+.trow.trow-selected { background: color-mix(in srgb, var(--orca-primary, #0e639c) 28%, transparent);
+  box-shadow: inset 2px 0 var(--orca-primary, #3b82f6); }
+.selection-count { margin-left: auto; text-transform: none; white-space: nowrap; }
+.section .selection-count:not([hidden]) + .end { margin-left: 0; }
 .trow.current::before { content: ''; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px; border-radius: 2px;
   background: var(--orca-primary, #3b82f6); }
 .trow .chev { flex: 0 0 14px; display: grid; place-items: center; color: var(--orca-muted-foreground, #999);
@@ -108,7 +116,15 @@ html.light .section .gitinfo .count { color: #895503; }
 .section .ico { opacity: .8; }
 .section .end { margin-left: auto; display: flex; gap: 2px; }
 
-/* Recent files (single line, like tree rows) */
+/* Recent files */
+.recent-files:not([hidden]) { flex: 0 0 auto; padding: 4px 0; border-bottom: 1px solid var(--orca-border, #333); }
+.recent-files summary { padding: 0 12px; min-height: 30px; cursor: pointer; list-style: none; }
+.recent-files summary::-webkit-details-marker { display: none; }
+.recent-files summary:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 7%, transparent); }
+.recent-files summary:focus-visible { outline: 1px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
+.recent-files .chevron { margin-left: auto; }
+.recent-files[open] .chevron { transform: rotate(90deg); }
+.recent-file-list { max-height: min(156px, 30vh); overflow-y: auto; }
 .item { display: flex; align-items: center; gap: 6px; width: calc(100% - 8px); height: 26px; margin: 0 4px; border: 0;
   border-radius: 5px; background: none; text-align: left; padding: 0 8px; cursor: pointer; font-size: 13px;
   color: var(--orca-foreground, #e6e6e6); }
@@ -120,20 +136,22 @@ html.light .section .gitinfo .count { color: #895503; }
 .item .other { color: var(--orca-primary, #4fc1ff); }
 
 /* Chips */
-.recent { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.recent { display: flex; gap: 4px; align-items: center; min-width: 0; }
 .recent[hidden] { display: none; }
-.recent .label { display: inline-flex; color: var(--orca-muted-foreground, #999); margin-right: 2px; }
-.chip { display: inline-flex; align-items: center; max-width: 100%; height: 22px; padding: 0 2px 0 8px; gap: 4px;
-  border: 1px solid var(--orca-border, #444); border-radius: 999px; font-size: 12px; cursor: pointer;
-  background: color-mix(in srgb, var(--orca-foreground, #fff) 4%, transparent); transition: background .1s, border-color .1s; }
-.chip > .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
-.chip > .ico { flex: 0 0 auto; color: var(--orca-muted-foreground, #999); }
-.chip:hover, .chip:focus-visible { border-color: var(--orca-primary, #3b82f6); outline: none;
+.recent .label { display: inline-flex; flex: none; color: var(--orca-muted-foreground, #999); margin-right: 2px; }
+.recent-track { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: thin; padding: 1px; }
+.chip { display: inline-flex; align-items: center; flex: 0 0 auto; height: 22px; padding-right: 2px;
+  max-width: 100%; border: 1px solid var(--orca-border, #444); border-radius: 999px;
+  background: color-mix(in srgb, var(--orca-foreground, #fff) 4%, transparent); }
+.chip button { height: 20px; border: 0; border-radius: 999px; background: none; color: inherit; }
+.chip .pick { gap: 4px; min-width: 0; padding: 0 4px 0 8px; font-size: 12px; }
+.chip .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.chip .pick .ico { flex: none; color: var(--orca-muted-foreground, #999); }
+.chip:hover, .chip:focus-within { border-color: var(--orca-primary, #3b82f6);
   background: color-mix(in srgb, var(--orca-primary, #3b82f6) 14%, transparent); }
-.chip .x { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 999px;
-  background: none; color: inherit; opacity: .55; }
-.chip .x:hover { opacity: 1; background: color-mix(in srgb, var(--orca-foreground, #fff) 14%, transparent); }
-.clear-recent { height: 22px; padding: 0 6px; border: 0; background: none; font-size: 11px; cursor: pointer;
+.chip .x { flex: 0 0 18px; height: 18px; padding: 0; opacity: .65; }
+.chip .x:hover, .chip .x:focus-visible { opacity: 1; background: color-mix(in srgb, var(--orca-foreground, #fff) 14%, transparent); }
+.clear-recent { flex: none; height: 22px; padding: 0 6px; border: 0; background: none; font-size: 11px; cursor: pointer;
   color: var(--orca-muted-foreground, #999); }
 .clear-recent:hover { color: var(--orca-foreground, #e6e6e6); text-decoration: underline; }
 
@@ -184,14 +202,28 @@ const browseBtn = iconButton('folder-search', 'Choose a folder… (opens the sys
 const wsBtn = iconButton('house', 'Follow the workspace focused in Orca')
 const refreshBtn = iconButton('refresh-cw', 'Scan the folder again')
 const source = h('div', { className: 'ws-source' })
+const promptsBtn = iconButton('clipboard-list', 'Prompt library', 'small')
+promptsBtn.setAttribute('aria-haspopup', 'dialog')
+promptsBtn.addEventListener('click', () => openPromptLibrary(promptsBtn, (name) => notify('Sent to Orca chat: ' + name)))
 const folderBox = h('div', { className: 'recent', hidden: true })
 const filter = h('input', { type: 'search', placeholder: 'Filter files by name or folder…', spellcheck: false })
 const meta = h('div', { className: 'files-meta' })
 const recentBox = h('div', { className: 'recent', hidden: true })
+const recentFileList = h('div', { className: 'recent-file-list' })
+const recentFilesSection = h(
+  'details',
+  { className: 'recent-files', hidden: true },
+  h('summary', { className: 'section' }, icon('history', 13), 'Recent files', icon('chevron-right', 16, 'chevron')),
+  recentFileList
+)
 const list = h('div', { className: 'list' })
+const selectionCount = h('span', { className: 'selection-count', hidden: true, role: 'status' })
+const selectedPaths = new Map<string, PathReference['kind']>()
+let selectionAnchor: string | null = null
 const backBtn = h('button', { type: 'button', className: 'ghost-btn', title: 'Back to the file list (Alt+←)' }, icon('arrow-left', 15), 'Files')
 const pathLabel = h('span', { className: 'path' })
 const pathIcon = h('span', { className: 'kind' })
+const editBtn = iconButton('pencil', 'Edit in Orca')
 const reloadBtn = iconButton('refresh-cw', 'Read the file from disk again')
 // Path box: folders and files of the folder being typed. A folder goes one level deeper, a file opens.
 const pathSuggest = attachSuggest(
@@ -257,18 +289,19 @@ const filesView = h(
     'div',
     { className: 'files-head' },
     h('div', { className: 'row1' }, withIcon('folder', pathInput), browseBtn, wsBtn, refreshBtn),
-    source,
+    h('div', { className: 'ws-source-row' }, source, promptsBtn),
     folderBox,
     withIcon('search', filter),
     recentBox,
     meta
   ),
+  recentFilesSection,
   list
 )
 const viewerView = h(
   'div',
   { className: 'viewer', hidden: true },
-  h('div', { className: 'viewer-head' }, backBtn, h('div', { className: 'crumb' }, pathIcon, pathLabel), reloadBtn),
+  h('div', { className: 'viewer-head' }, backBtn, h('div', { className: 'crumb' }, pathIcon, pathLabel), editBtn, reloadBtn),
   h('div', { className: 'viewer-body' }, viewerRoot)
 )
 document.body.append(h('div', { className: 'pane' }, filesView, viewerView))
@@ -295,6 +328,7 @@ const errorText = (err: unknown): string =>
   err instanceof Error ? err.message : typeof err === 'object' && err && 'message' in err ? String(err.message) : String(err)
 
 function message(text: string): void {
+  recentFilesSection.hidden = true
   const busy = /…$/.test(text)
   list.replaceChildren(h('div', { className: 'msg' }, icon(busy ? 'clock' : 'info', 14), text))
 }
@@ -330,18 +364,8 @@ function renderList(): void {
       return
     }
   }
+  renderRecentFiles(terms.length === 0)
   const items: HTMLElement[] = []
-  if (terms.length === 0) {
-    // Empty filter: recently opened files first, for a one-click reopen.
-    const sizes = new Map(files.map((f) => [f.path, f.size]))
-    const recentFiles = recent.current.files.filter((f) => !samePath(f.root, rootPath) || sizes.has(f.path) || scanning)
-    if (recentFiles.length > 0) {
-      items.push(h('div', { className: 'section' }, icon('history', 13), 'Recent files'))
-      for (const f of recentFiles) {
-        items.push(samePath(f.root, rootPath) ? fileItem(f.path, sizes.get(f.path) ?? 0, true) : otherFileItem(f.root, f.path))
-      }
-    }
-  }
   const collapse = iconButton('list-collapse', 'Collapse all folders', 'small')
   collapse.addEventListener('click', () => {
     openDirs().clear()
@@ -354,6 +378,7 @@ function renderList(): void {
       icon(terms.length ? 'search' : 'folder-tree', 13),
       h('span', { textContent: terms.length ? 'Matches' : lastSegment(rootPath) || 'Files' }),
       gitInfo(),
+      selectionCount,
       terms.length === 0 ? h('span', { className: 'end' }, collapse) : ''
     )
   )
@@ -548,6 +573,47 @@ function guides(depth: number): HTMLElement {
   return g
 }
 
+function markSelection(row: HTMLElement): void {
+  const selected = selectedPaths.has(row.dataset.path ?? '')
+  row.classList.toggle('trow-selected', selected)
+  row.setAttribute('aria-pressed', String(selected))
+}
+
+function updateSelection(): void {
+  selectionCount.hidden = selectedPaths.size === 0
+  selectionCount.textContent = selectedPaths.size ? selectedPaths.size + ' selected' : ''
+  list.querySelectorAll<HTMLElement>('button.trow').forEach(markSelection)
+}
+
+function setPathSelected(row: HTMLElement, selected: boolean): void {
+  const path = row.dataset.path ?? ''
+  if (selected) selectedPaths.set(path, row.dataset.kind === 'dir' ? 'folder' : 'file')
+  else selectedPaths.delete(path)
+}
+
+function selectRow(row: HTMLElement, extend: boolean, additive: boolean, from = row): void {
+  const path = row.dataset.path ?? ''
+  if (extend) {
+    const rows = [...list.querySelectorAll<HTMLElement>('button.trow')]
+    const anchor = rows.findIndex((item) => item.dataset.path === selectionAnchor)
+    const first = anchor === -1 ? rows.indexOf(from) : anchor
+    const last = rows.indexOf(row)
+    selectionAnchor = rows[first]?.dataset.path ?? path
+    if (!additive) selectedPaths.clear()
+    for (const item of rows.slice(Math.min(first, last), Math.max(first, last) + 1)) setPathSelected(item, true)
+  } else {
+    selectionAnchor = path
+    setPathSelected(row, !selectedPaths.has(path))
+  }
+  updateSelection()
+}
+
+function clearSelection(): void {
+  selectedPaths.clear()
+  selectionAnchor = null
+  updateSelection()
+}
+
 /** One explorer row: a folder toggles open, a file opens in the viewer. */
 function treeRow(row: Row): HTMLElement {
   if (row.kind === 'note') {
@@ -588,8 +654,15 @@ function treeRow(row: Row): HTMLElement {
   })
   node.dataset.path = row.path
   node.dataset.kind = row.kind
+  markSelection(node)
   if (isDir) node.setAttribute('aria-expanded', String(row.open))
-  node.addEventListener('click', () => {
+  node.addEventListener('click', (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      selectRow(node, event.shiftKey, event.ctrlKey || event.metaKey)
+      return
+    }
+    if (selectedPaths.size) clearSelection()
+    selectionAnchor = row.path
     if (isDir) toggleDir(row.path, !row.open)
     else {
       rememberTerm()
@@ -617,7 +690,15 @@ list.addEventListener('keydown', (e) => {
   const path = row.dataset.path ?? ''
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault()
-    rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus()
+    const next = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]
+    if (next && e.shiftKey) selectRow(next, true, e.ctrlKey || e.metaKey, row)
+    next?.focus()
+  } else if (e.code === 'Space' && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+    e.preventDefault()
+    selectRow(row, e.shiftKey, e.ctrlKey || e.metaKey)
+  } else if (e.key === 'Escape' && selectedPaths.size) {
+    e.preventDefault()
+    clearSelection()
   } else if (e.key === 'ArrowRight' && row.dataset.kind === 'dir') {
     e.preventDefault()
     if (row.getAttribute('aria-expanded') === 'true') rows[i + 1]?.focus()
@@ -660,7 +741,7 @@ const moved = (path: string, from: string, to: string): string => (path === from
 function absPath(rel: string): string {
   const sepChar = rootPath.includes('\\') || !rootPath.includes('/') ? '\\' : '/'
   const base = rootPath.replace(/[\\/]+$/, '')
-  return rel ? `${base}${sepChar}${rel.split('/').join(sepChar)}` : base
+  return rel ? `${base}${sepChar}${rel.split('/').join(sepChar)}` : rootPath
 }
 
 /** Names already in a folder (lower-case), from the tree's last read of it. */
@@ -713,6 +794,13 @@ function reloadDir(path: string): void {
 function afterChange(op: FsOp, from: string, to: string | null): void {
   const set = openDirs()
   if (op === 'delete' || op === 'rename') {
+    for (const [path, kind] of [...selectedPaths]) {
+      if (!under(path, from)) continue
+      selectedPaths.delete(path)
+      if (to) selectedPaths.set(moved(path, from, to), kind)
+    }
+    if (selectionAnchor !== null && under(selectionAnchor, from)) selectionAnchor = to ? moved(selectionAnchor, from, to) : null
+    updateSelection()
     for (const key of [...dirs.keys()]) if (key !== '' && under(key, from)) dirs.delete(key)
     for (const key of [...set]) {
       if (!under(key, from)) continue
@@ -840,10 +928,35 @@ function copyItems(path: string): MenuItem[] {
 }
 
 function openRowMenu(path: string, isDir: boolean, x: number, y: number, from: HTMLElement): void {
+  const selected = selectedPaths.has(path)
+  const entries: PathReference[] = selected
+    ? [...selectedPaths].map(([rel, kind]) => ({ path: absPath(rel), kind }))
+    : [{ path: absPath(path), kind: isDir ? 'folder' : 'file' }]
+  const ask: MenuItem = {
+    label: entries.length > 1 ? 'Ask AI… (' + entries.length + ' items)' : 'Ask AI…',
+    icon: 'sparkles',
+    run: () => openAskPaths(entries, from)
+  }
+  if (entries.length > 1) {
+    showTreeMenu(x, y, entries.length + ' selected', [
+      ask,
+      { label: 'Deselect this item', icon: 'x', run: () => { selectRow(from, false, true); from.focus() } },
+      { label: 'Clear selection', icon: 'x', run: () => { clearSelection(); from.focus() } }
+    ], from)
+    return
+  }
+
   const dir = isDir ? path : parentOf(path)
   const items: MenuItem[] = []
   if (!isDir) items.push({ label: 'Open', icon: 'file-text', kbd: 'Enter', run: () => void openFile(path) }, 'sep')
   items.push(
+    ask,
+    {
+      label: selected ? 'Deselect' : 'Add to selection',
+      icon: selected ? 'x' : 'check',
+      run: () => { selectRow(from, false, true); from.focus() }
+    },
+    'sep',
     { label: 'New file…', icon: 'file-plus', run: () => createIn(dir, 'newFile') },
     { label: 'New folder…', icon: 'folder-plus', run: () => createIn(dir, 'newFolder') },
     'sep',
@@ -859,6 +972,8 @@ function openRowMenu(path: string, isDir: boolean, x: number, y: number, from: H
 function openRootMenu(x: number, y: number): void {
   if (!rootId || filter.value.trim()) return
   showTreeMenu(x, y, rootPath, [
+    { label: 'Ask AI…', icon: 'sparkles', run: () => openAskPaths([{ kind: 'folder', path: rootPath }], filter) },
+    'sep',
     { label: 'New file…', icon: 'file-plus', run: () => createIn('', 'newFile') },
     { label: 'New folder…', icon: 'folder-plus', run: () => createIn('', 'newFolder') },
     'sep',
@@ -883,7 +998,22 @@ list.addEventListener('keydown', (e) => {
   }
 })
 
-function fileItem(path: string, size: number, fromRecent: boolean): HTMLElement {
+function renderRecentFiles(show: boolean): void {
+  if (!show || recent.current.files.length === 0) {
+    recentFilesSection.hidden = true
+    return
+  }
+  const sizes = new Map(files.map((file) => [file.path, file.size]))
+  const items = recent.current.files.filter((file) => !samePath(file.root, rootPath) || sizes.has(file.path) || scanning)
+  recentFilesSection.hidden = items.length === 0
+  const scroll = recentFileList.scrollTop
+  recentFileList.replaceChildren(...items.map(({ root, path }) =>
+    samePath(root, rootPath) ? fileItem(path, sizes.get(path) ?? 0) : otherFileItem(root, path)
+  ))
+  recentFileList.scrollTop = scroll
+}
+
+function fileItem(path: string, size: number): HTMLElement {
   const slash = path.lastIndexOf('/')
   const item = h(
     'button',
@@ -892,10 +1022,7 @@ function fileItem(path: string, size: number, fromRecent: boolean): HTMLElement 
     h('span', { className: 'name', textContent: path.slice(slash + 1) }),
     h('span', { className: 'dir', textContent: slash >= 0 ? path.slice(0, slash) : '' })
   )
-  item.addEventListener('click', () => {
-    if (!fromRecent) rememberTerm()
-    void openFile(path)
-  })
+  item.addEventListener('click', () => void openFile(path))
   return item
 }
 
@@ -930,22 +1057,27 @@ function rememberTerm(): void {
 }
 
 function chip(text: string, title: string, onPick: () => void, onRemove: () => void, lead: IconName = 'history'): HTMLElement {
+  const pick = h('button', { type: 'button', className: 'pick', title }, icon(lead, 12), h('span', { className: 'txt', textContent: text }))
   const remove = h('button', { type: 'button', className: 'x', title: 'Remove from history' }, icon('x', 12))
-  const node = h('span', { className: 'chip', title, tabIndex: 0 }, icon(lead, 12), h('span', { className: 'txt', textContent: text }), remove)
-  node.setAttribute('role', 'button')
-  node.addEventListener('click', (e) => {
-    if (remove.contains(e.target as Node)) {
-      e.stopPropagation()
-      onRemove()
-    } else onPick()
+  remove.setAttribute('aria-label', `Remove ${text} from history`)
+  pick.addEventListener('click', onPick)
+  remove.addEventListener('click', onRemove)
+  pick.addEventListener('keydown', (e) => {
+    if (e.key === 'Delete') onRemove()
   })
-  node.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault()
-      onPick()
-    } else if (e.key === 'Delete') onRemove()
-  })
-  return node
+  return h('span', { className: 'chip' }, pick, remove)
+}
+
+function historyTrack(items: HTMLElement[]): HTMLElement {
+  const track = h('div', { className: 'recent-track' }, ...items)
+  track.addEventListener('wheel', (event) => {
+    if (event.ctrlKey || event.deltaX || !event.deltaY) return
+    const distance = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? track.clientWidth : 1)
+    const previous = track.scrollLeft
+    track.scrollLeft += distance
+    if (track.scrollLeft !== previous) event.preventDefault()
+  }, { passive: false })
+  return track
 }
 
 /** Recent searches (under the filter) and folders (under the path box) as chips. */
@@ -957,7 +1089,7 @@ function renderRecent(): void {
       ? []
       : [
           h('span', { className: 'label', title: 'Recent folders' }, icon('folder-tree', 14)),
-          ...folders.map((p) =>
+          historyTrack(folders.map((p) =>
             chip(
               lastSegment(p),
               `Open ${p}`,
@@ -968,7 +1100,7 @@ function renderRecent(): void {
               },
               'folder'
             )
-          )
+          ))
         ])
   )
   recentBox.hidden = terms.length === 0
@@ -984,7 +1116,7 @@ function renderRecent(): void {
   })
   recentBox.replaceChildren(
     h('span', { className: 'label', title: 'Recent searches' }, icon('clock', 14)),
-    ...terms.map((t) =>
+    historyTrack(terms.map((t) =>
       chip(
         t,
         `Search "${t}" again`,
@@ -1000,7 +1132,7 @@ function renderRecent(): void {
           renderRecent()
         }
       )
-    ),
+    )),
     clear
   )
 }
@@ -1021,6 +1153,7 @@ function setSource(text: string, path: string, error = false): void {
 
 /** Switches to a new root: clears the list and returns to it from the viewer. */
 function enterRoot(id: string | null, path: string): void {
+  if (id !== rootId) clearSelection()
   rootId = id
   rootPath = path
   openPath = null
@@ -1222,6 +1355,17 @@ filter.addEventListener('keydown', (e) => {
   }
 })
 backBtn.addEventListener('click', backToList)
+editBtn.addEventListener('click', async () => {
+  if (!rootId || !openPath) return
+  editBtn.disabled = true
+  try {
+    await orca.plugin.request('lev.edit', { rootId, path: openPath })
+  } catch (err) {
+    notify(`Could not open in Orca: ${errorText(err)}`, true)
+  } finally {
+    editBtn.disabled = false
+  }
+})
 reloadBtn.addEventListener('click', () => {
   if (openPath) void openFile(openPath)
 })
@@ -1242,5 +1386,8 @@ onAsk((code) => {
   openAsk(code, base ? `${base}/${openPath}` : openPath)
 })
 
-void recent.load().then(renderRecent)
+void recent.load().then(() => {
+  renderRecent()
+  if (rootId && !filesView.hidden) renderList()
+})
 void loadCurrent(true)

@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { MAX_SNIPPET, buildPrompt, fenceFor } from './prompt'
+import { MAX_SNIPPET, buildPathPrompt, buildPrompt, fenceFor } from './prompt'
 
 const base = {
   question: '  What does this do?  ',
@@ -39,4 +39,17 @@ test('prompt: the fence outgrows backticks in the code, long snippets are cut', 
   const p = buildPrompt({ ...base, code: 'x'.repeat(MAX_SNIPPET + 50) })
   assert.ok(p.includes('cut at'))
   assert.ok(!p.includes('x'.repeat(MAX_SNIPPET + 1)))
+})
+
+test('path prompt includes mixed items in order and quotes unusual file names', () => {
+  const ticks = String.fromCharCode(96)
+  const folder = 'D:/VB6 source/日本語'
+  const file = '/legacy/test' + String.fromCharCode(10) + ticks.repeat(4) + '.frm'
+  const prompt = buildPathPrompt('  Compare these  ', [
+    { kind: 'folder', path: folder },
+    { kind: 'file', path: file }
+  ])
+  const lines = prompt.split('\n')
+  assert.equal(lines[0], 'Compare these')
+  assert.deepEqual(lines.slice(-4), [ticks.repeat(5), 'Folder: ' + JSON.stringify(folder), 'File: ' + JSON.stringify(file), ticks.repeat(5)])
 })

@@ -22,6 +22,16 @@ test('stored history is read defensively', () => {
   })
 })
 
+test('old file history is trimmed to the latest ten and stays capped after opening a file', () => {
+  const files = Array.from({ length: 15 }, (_, i) => ({ root: 'D:/legacy', path: String(i) + '.frm' }))
+  const stored = parseRecent({ files })
+  assert.deepEqual(stored.files, files.slice(0, 10))
+  const next = pushRecentFile(stored.files, { root: 'D:/legacy', path: 'new.frm' })
+  assert.equal(next.length, 10)
+  assert.equal(next[0].path, 'new.frm')
+  assert.equal(next[9].path, '8.frm')
+})
+
 test('one history for every folder, saved to the store', async () => {
   const saved = new Map<string, unknown>()
   const store = new RecentStore({

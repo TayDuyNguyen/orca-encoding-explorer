@@ -4,7 +4,7 @@ A file explorer and **read-only** viewer for [Orca](https://orca.dev) that reads
 encoding. Browse any local folder as a tree, open a file and it is decoded from its raw bytes: Japanese
 and Unicode encodings are detected (UTF-8, Shift-JIS, CP932, EUC-JP, UTF-16/32), any of 45 encodings can
 be picked by hand, and the text is shown with line numbers, syntax highlighting (60+ languages), search
-and go to line. Right-click code to ask an AI chat about it, already decoded. A Convert dialog saves a
+and go to line. Ask AI about decoded code or multiple selected files and folders. Save reusable prompts locally, fill in their variables before sending, and open files in Orca to edit. A Convert dialog saves a
 re-encoded copy as a **new file**; the viewer never writes the original. The tree shows git status
 colors and has a right-click menu (new file / folder, rename, duplicate, delete to the Recycle Bin, copy
 name / path, reveal in File Explorer).
@@ -20,12 +20,15 @@ Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any t
 2. The panel starts on the **workspace focused in Orca** and follows it. To browse **any local folder**, click **📂** to pick it in the system folder dialog, or type or paste its path in the top box and press Enter (quotes and `file://` links are fine; a path to one file opens that file). `⌂` goes back to following Orca. While typing, a list suggests the folders and files inside (↑/↓, Enter or Tab to pick; a folder goes one level deeper, a file opens).
 3. Files show as a **folder tree** of the folder in the path box (folders first, file counts and sizes on the right; click or →/← to open and close, ⊟ collapses all; going back from a file reveals it). Type in the filter (name or folder, several words allowed) and click a file. Matching folders are suggested under the filter; picking one narrows the list to it.
    `← Files` or `Alt+←` goes back; `↻` reads the file again.
-4. **History (one for the whole plugin):** folders you opened appear as chips under the path box, searches you used as chips under the filter; click to reuse, `×` forgets one, **Clear** forgets all. With an empty filter, **Recent files** from every folder are listed first (a file from another folder switches to it). Kept in the plugin's own local storage: 10 folders, 10 searches, 15 files.
+4. **History (one for the whole plugin):** folders you opened appear as chips under the path box, searches you used as chips under the filter; click to reuse, `×` forgets one, **Clear** forgets all. With an empty filter, **Recent files** from every folder are listed first (a file from another folder switches to it). Each chip row scrolls horizontally when it fills up. Use the chevron on **Recent files** to show or hide the list. The plugin keeps up to 10 folders, 10 searches, and 10 files in local storage.
 
 | Action | How |
 |---|---|
+| Edit the viewed file | Click **Edit in Orca** (pencil next to reload). The file opens in Orca's native editor in its local workspace. |
 | Change the display encoding | **Encoding** menu (`Auto (…)` is the detected one) |
 | Ask AI about code | Select text (or just point at a line), **right-click → Ask AI…**, type the question, Enter. It goes to the **Orca chat** you pick (the open chat of the focused workspace is preselected, sent with `orca agent send`, queued if the chat is busy) or to an AI agent in an Orca terminal, and that workspace or pane is shown. The code goes already decoded, with the file path, lines and encoding. Plain shells are never targeted; with nothing open, Enter copies the prompt |
+| Ask AI about files or folders | Right-click a tree item and choose **Ask AI…**. Use Ctrl/Cmd+click, Shift+click, or **Add to selection** to combine items before opening the menu. The dialog previews the selected paths. |
+| Reuse a prompt | In **Ask AI**, pick a sample or saved prompt from **Choose a prompt…**. To save the current question, click **Save prompt…** and give it a name. Right-click the question box or press Shift+F10 to insert a prompt at the cursor. Prompts are stored locally by the plugin. The **Prompt library** icon under the folder controls also lets you add, edit or delete prompts and send one with its arrow. The library starts with the most recently active chat in the focused workspace selected. Add variables like `<WORKTREE_PATH>` to a prompt. The editor lists them, and a dialog asks for their values before sending or copying. In the library, **Send & next** sends the prompt and opens a fresh form for the next set of values. |
 | Go to a line | **Line** box or `Ctrl+G`, then Enter: `120`, `120:5`, `-1` (last line), `+10` / `-10` (relative to the selected line) |
 | Change highlighting | **Highlight** menu: 60+ languages, picked automatically from the file name |
 | Search | `Ctrl/Cmd+F`, `Enter`/`F3` next, `Shift+Enter`/`Shift+F3` previous; `Aa` case, `W` whole word, `.*` regex |
@@ -109,7 +112,7 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 - **Binary files** (images, executables, archives, Office files, ...) are listed dimmed with a `binary` tag; opening one (or any file with NUL bytes outside UTF-16) says it cannot be converted instead of showing it.
 - File content is HTML-escaped before display (covered by tests).
 
-**Access:** `trusted-worker` + `workspace:read` + `storage:own` (history, stored locally) + `agent:read` and `terminal:send` (Ask AI: list agents, type the question into one) + `workspace:write` (only to show that agent's pane). Orca asks you to approve this on install.
+**Access:** `trusted-worker` + `workspace:read` + `storage:own` (history, stored locally) + `agent:read` and `terminal:send` (Ask AI: list agents, type the question into one) + `workspace:write` (to show the agent's pane or open the viewed file in Orca). Orca asks you to approve this on install.
 
 ## Limits
 
@@ -122,7 +125,7 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 
 ```sh
 orca plugin types .       # writes .orca/types for tsc
-orca plugin test .        # 89 tests: encoding, convert, tokenizer, search, escape, file kinds, worker
+orca plugin test .        # 99 tests: encoding, convert, tokenizer, search, escape, file kinds, worker
 orca plugin validate .
 orca plugin dev load .    # then --approve <fingerprint> as Orca prints it
 orca plugin open local.encoding-explorer --panel encoding-explorer

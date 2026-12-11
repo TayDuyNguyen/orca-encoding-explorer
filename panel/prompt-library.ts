@@ -1,0 +1,109 @@
+export type PromptTemplate = { name: string; text: string; sample?: string }
+export type SavedPromptEntry = PromptTemplate | { sample: string; deleted: true }
+
+export const PROMPT_STORAGE_KEY = 'ask-prompts'
+export const MAX_PROMPT_NAME = 80
+
+export const SAMPLE_PROMPTS: readonly PromptTemplate[] = [
+  {
+    sample: 'explain-flow',
+    name: 'Giải thích luồng nghiệp vụ',
+    text: 'Hãy giải thích mục đích và luồng xử lý của phần được chọn. Nêu đầu vào, đầu ra, các nhánh nghiệp vụ và dẫn đường dẫn file hoặc số dòng liên quan.'
+  },
+  {
+    sample: 'review-risks',
+    name: 'Rà soát lỗi và rủi ro',
+    text: 'Hãy rà soát phần được chọn để tìm lỗi logic, trường hợp biên và nguy cơ mất hoặc sai dữ liệu. Xếp các phát hiện theo mức độ ảnh hưởng và dẫn bằng chứng trong code. Chỉ phân tích, chưa sửa file.'
+  },
+  {
+    sample: 'test-cases',
+    name: 'Đề xuất ca kiểm thử',
+    text: 'Hãy đề xuất ca kiểm thử cho phần được chọn. Bao phủ luồng chính, dữ liệu không hợp lệ và các trường hợp biên. Với mỗi ca, nêu dữ liệu đầu vào, bước thực hiện và kết quả mong đợi.'
+  }
+]
+
+export function parseSavedPrompts(value: unknown): SavedPromptEntry[] {
+  if (!Array.isArray(value)) return []
+  const prompts: SavedPromptEntry[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue
+    const sample = SAMPLE_PROMPTS.find((prompt) => prompt.sample === entry.sample)?.sample
+    if (entry.deleted === true && sample) {
+      prompts.push({ sample, deleted: true })
+      continue
+    }
+    const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+    const text = typeof entry.text === 'string' ? entry.text.trim() : ''
+    if (!name || name.length > MAX_PROMPT_NAME || !text) continue
+    prompts.push(sample ? { name, text, sample } : { name, text })
+  }
+  return prompts
+}
+
+export function personalPrompts(saved: readonly SavedPromptEntry[]): PromptTemplate[] {
+  return saved.filter((entry): entry is PromptTemplate => !entry.sample && !('deleted' in entry))
+}
+
+export function promptSamples(saved: readonly SavedPromptEntry[]): PromptTemplate[] {
+  return SAMPLE_PROMPTS.flatMap((sample) => {
+    const entry = saved.find((prompt) => prompt.sample === sample.sample)
+    return entry && 'deleted' in entry ? [] : [entry ?? sample]
+  })
+}
+
+const nameKey = (name: string): string => name.normalize('NFC').toLowerCase()
+
+function matchesPrompt(entry: SavedPromptEntry, prompt: PromptTemplate): boolean {
+  return prompt.sample
+    ? entry.sample === prompt.sample
+    : !entry.sample && 'name' in entry && nameKey(entry.name) === nameKey(prompt.name)
+}
+
+function promptIndex(saved: readonly SavedPromptEntry[], prompt: PromptTemplate): number {
+  const index = saved.findIndex((entry) => matchesPrompt(entry, prompt))
+  const current = saved[index] ?? SAMPLE_PROMPTS.find((entry) => matchesPrompt(entry, prompt))
+  if (!current || 'deleted' in current || current.name !== prompt.name || current.text !== prompt.text) {
+    throw new Error('This prompt changed. Reopen the library to see the latest version.')
+  }
+  return index
+}
+
+export function addSavedPrompt(
+  saved: readonly SavedPromptEntry[],
+  name: string,
+  text: string,
+  previous?: PromptTemplate
+): SavedPromptEntry[] {
+  const title = name.trim()
+  const body = text.trim()
+  if (!title || title.length > MAX_PROMPT_NAME) throw new Error('Enter a prompt name of up to 80 characters.')
+  if (!body) throw new Error('Write a question before saving.')
+  const index = previous ? promptIndex(saved, previous) : -1
+  const existing = [...promptSamples(saved), ...personalPrompts(saved)]
+  if (existing.some((prompt) => nameKey(prompt.name) === nameKey(title) && (!previous || !matchesPrompt(prompt, previous)))) {
+    throw new Error('A prompt with this name already exists.')
+  }
+  const update = previous?.sample ? { name: title, text: body, sample: previous.sample } : { name: title, text: body }
+  return index < 0 ? [...saved, update] : saved.map((prompt, i) => i === index ? update : prompt)
+}
+
+export function removeSavedPrompt(saved: readonly SavedPromptEntry[], prompt: PromptTemplate): SavedPromptEntry[] {
+  const index = promptIndex(saved, prompt)
+  const remaining = saved.filter((_, i) => i !== index)
+  return prompt.sample ? [...remaining, { sample: prompt.sample, deleted: true }] : remaining
+}
+
+export async function loadPromptTemplates(): Promise<SavedPromptEntry[]> {
+  return parseSavedPrompts(await orca.storage.get(PROMPT_STORAGE_KEY))
+}
+
+export async function savePromptTemplate(name: string, text: string, previous?: PromptTemplate): Promise<SavedPromptEntry[]> {
+  const next = addSavedPrompt(await loadPromptTemplates(), name, text, previous)
+  await orca.storage.set(PROMPT_STORAGE_KEY, next)
+  return next
+}
+export async function deletePromptTemplate(prompt: PromptTemplate): Promise<SavedPromptEntry[]> {
+  const next = removeSavedPrompt(await loadPromptTemplates(), prompt)
+  await orca.storage.set(PROMPT_STORAGE_KEY, next)
+  return next
+}

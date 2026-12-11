@@ -26,6 +26,26 @@ export function fenceFor(code: string): string {
   return '`'.repeat(Math.max(3, longest + 1))
 }
 
+export type PathReference = { kind: 'file' | 'folder'; path: string }
+
+export function pathReferences(entries: readonly PathReference[]): string {
+  return entries.map(({ kind, path }) => (kind === 'folder' ? 'Folder: ' : 'File: ') + JSON.stringify(path)).join('\n')
+}
+
+export function buildPathPrompt(question: string, entries: readonly PathReference[]): string {
+  const paths = pathReferences(entries)
+  const fence = fenceFor(paths)
+  return [
+    question.trim(),
+    '',
+    'Use the selected local paths as context. Read the files relevant to the question if you have access.',
+    'Each path below is a JSON-quoted string.',
+    fence,
+    paths,
+    fence
+  ].join('\n')
+}
+
 export function buildPrompt(input: PromptInput): string {
   const question = input.question.trim()
   const lines =

@@ -1,6 +1,6 @@
 # Encoding Explorer
 
-Trình duyệt file và trình xem **chỉ đọc** cho Orca, đọc mọi file theo đúng encoding gốc. Duyệt thư mục bất kỳ dạng cây; mở file thì plugin đọc raw bytes, tự nhận diện encoding (hoặc chọn tay 1 trong 45 loại), hiển thị kèm số dòng, tô màu 60+ ngôn ngữ, tìm kiếm, đến dòng. Chuột phải vào code để hỏi AI (code đã giải mã sẵn). Có chức năng chuyển cả file sang encoding khác và lưu ra **file mới**. Trình xem không bao giờ ghi vào file gốc. Cây thư mục tô màu theo trạng thái git và có menu chuột phải để tạo, đổi tên, nhân bản, xoá (vào Thùng rác), copy tên/đường dẫn, mở trong File Explorer.
+Trình duyệt file và trình xem **chỉ đọc** cho Orca, đọc mọi file theo đúng encoding gốc. Duyệt thư mục bất kỳ dạng cây; mở file thì plugin đọc raw bytes, tự nhận diện encoding (hoặc chọn tay 1 trong 45 loại), hiển thị kèm số dòng, tô màu 60+ ngôn ngữ, tìm kiếm, đến dòng. Hỏi AI về code đã giải mã hoặc nhiều file và thư mục đang chọn. Lưu prompt trên máy, điền biến theo từng lượt gửi và mở file trong Orca để chỉnh sửa. Có chức năng chuyển cả file sang encoding khác và lưu ra **file mới**. Trình xem không bao giờ ghi vào file gốc. Cây thư mục tô màu theo trạng thái git và có menu chuột phải để tạo, đổi tên, nhân bản, xoá (vào Thùng rác), copy tên/đường dẫn, mở trong File Explorer.
 
 ## Cách mở
 
@@ -8,7 +8,7 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
 1. Panel mở theo **workspace đang focus trong Orca** và tự đổi theo. Muốn xem **thư mục bất kỳ trên máy**: bấm **📂** để chọn bằng hộp chọn thư mục của Windows, hoặc gõ/dán đường dẫn vào ô trên cùng rồi Enter (chấp nhận dấu ngoặc kép và link `file://`; dán đường dẫn một file thì mở luôn file đó). Nút `⌂` để quay lại theo workspace của Orca. Khi gõ sẽ hiện danh sách gợi ý thư mục/file bên trong (↑/↓, Enter hoặc Tab để chọn; chọn thư mục thì đi sâu tiếp, chọn file thì mở luôn).
 2. File hiện dạng **cây thư mục** của thư mục ở ô đường dẫn (thư mục trước, bên phải là số file/dung lượng; bấm hoặc →/← để mở/đóng, ⊟ để thu gọn hết; quay lại từ file sẽ tự mở tới file đó). Gõ vào ô lọc để tìm theo tên file hoặc thư mục; các thư mục khớp hiện thành gợi ý, chọn một thư mục để chỉ xem file trong đó.
 3. Bấm vào file để mở. Nút `← Files` hoặc `Alt+←` để quay lại danh sách; nút `↻` để đọc lại file từ đĩa.
-4. **Lịch sử (chung toàn plugin):** thư mục đã mở là chip dưới ô đường dẫn, từ khoá đã dùng là chip dưới ô lọc; bấm để dùng lại, `×` xoá một mục, **Clear** xoá hết. Ô lọc trống thì **Recent files** của mọi thư mục hiện trên cùng (file ở thư mục khác sẽ tự chuyển sang thư mục đó). Lưu trong storage cục bộ của plugin: 10 thư mục, 10 từ khoá, 15 file.
+4. **Lịch sử (chung toàn plugin):** thư mục đã mở là chip dưới ô đường dẫn, từ khoá đã dùng là chip dưới ô lọc; bấm để dùng lại, `×` xoá một mục, **Clear** xoá hết. Ô lọc trống thì **Recent files** của mọi thư mục hiện trên cùng (file ở thư mục khác sẽ tự chuyển sang thư mục đó). Hàng chip cuộn ngang khi hết chỗ. Bấm mũi tên ở **Recent files** để mở hoặc thu gọn. Plugin lưu cục bộ tối đa 10 thư mục, 10 từ khoá và 10 file.
 5. **Đến dòng:** ô **Line** hoặc `Ctrl+G` rồi Enter: `120`, `120:5`, `-1` (dòng cuối), `+10` / `-10` (tính từ dòng đang chọn).
 6. **Quản lý file trong cây:** **chuột phải** vào file/thư mục: **New file… / New folder…** (tạo trong thư mục đó), **Copy name / Copy path / Copy relative path**, **Reveal in File Explorer**, **Rename…** (`F2`), **Duplicate** (tạo `tên copy.đuôi`), **Delete** (`Del`, hỏi xác nhận, chuyển vào **Thùng rác** nên khôi phục được). Chuột phải vào khoảng trống để thao tác ở thư mục gốc. `Shift+Alt+C` copy đường dẫn của dòng đang chọn.
 7. **Hỏi AI:** bôi đen đoạn code (hoặc chỉ trỏ vào một dòng), **chuột phải → Ask AI…**, gõ câu hỏi, Enter. Câu hỏi kèm code (đã giải mã, kèm đường dẫn, số dòng, encoding) được gửi vào **chat Orca** bạn chọn (mặc định là chat của workspace đang mở, gửi bằng `orca agent send`; chat đang bận thì xếp hàng) hoặc agent AI trong terminal Orca, rồi Orca chuyển sang workspace/khung đó. Không bao giờ gõ vào terminal shell thường; không có chat nào thì Enter sẽ copy.
@@ -20,7 +20,7 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
 | Loại file | **Mọi file** (tô màu riêng cho `.frm .bas .cls .ctl` · `.vbp .ini` · `.sql`, còn lại là Plain; file nhị phân vẫn hiện trong cây nhưng làm mờ kèm nhãn `binary`, mở ra thì báo không chuyển được) |
 | Encoding | **45 loại**, chia nhóm: Unicode (UTF-8, UTF-16 LE/BE, UTF-32 LE/BE) · Nhật (Shift-JIS strict, CP932, EUC-JP, ISO-2022-JP) · Trung (GBK, GB18030, Big5) · Hàn (EUC-KR) · Tây Âu, Trung Âu, Kirin, Hy Lạp, Thổ, Do Thái, Ả Rập, Thái, Việt (Windows-125x, ISO-8859-x, KOI8, Mac) · DOS (CP437, IBM866) · ISO-8859-1 strict, US-ASCII, x-user-defined. Tự nhận diện: Unicode và tiếng Nhật, không khớp loại nào thì **mặc định UTF-8**; loại khác chọn tay. Convert đề xuất đích **UTF-8** |
 | Tô màu | **60+ ngôn ngữ** (Web, họ C, script, functional, legacy như COBOL/Fortran/Pascal/RPG/JCL, cấu hình, Markdown, Diff…), tự chọn theo đuôi hoặc tên file (`Dockerfile`, `Makefile`) |
-| Quyền | `trusted-worker` + `workspace:read` (danh sách workspace và đường dẫn) + `storage:own` (lịch sử, cục bộ) + `agent:read`, `terminal:send` (Hỏi AI: liệt kê agent, gõ câu hỏi) + `workspace:write` (chỉ để chuyển sang khung agent). Không có network |
+| Quyền | `trusted-worker` + `workspace:read` (danh sách workspace và đường dẫn) + `storage:own` (lịch sử, cục bộ) + `agent:read`, `terminal:send` (Hỏi AI: liệt kê agent, gõ câu hỏi) + `workspace:write` (để chuyển sang khung agent hoặc mở file trong trình chỉnh sửa Orca). Không có network |
 | Orca | `>= 1.4.291`, đã thử trên 1.4.304 |
 
 ## Bảo mật của worker (`worker/main.ts`)
@@ -56,6 +56,9 @@ Khi chọn encoding thủ công:
 
 | Thao tác | Cách làm |
 |---|---|
+| Chỉnh sửa file đang xem | Bấm **Edit in Orca** (biểu tượng bút chì cạnh nút tải lại). Orca mở file trong trình chỉnh sửa của workspace cục bộ. |
+| Hỏi AI về file hoặc thư mục | Chuột phải trong cây rồi chọn **Ask AI…**. Dùng Ctrl/Cmd+click, Shift+click hoặc **Add to selection** để hỏi về nhiều mục cùng lúc. Hộp thoại cho xem các đường dẫn sẽ gửi. |
+| Dùng lại prompt | Trong **Ask AI**, mở **Choose a prompt…** để chọn mẫu hoặc prompt đã lưu. Bấm **Save prompt…** để đặt tên và lưu câu hỏi đang nhập. Chuột phải trong ô câu hỏi hoặc bấm Shift+F10 để chèn prompt tại con trỏ. Plugin lưu danh sách trên máy. Biểu tượng **Prompt library** dưới các nút thư mục cho phép thêm, sửa hoặc xóa prompt và bấm mũi tên để gửi. Thư viện chọn sẵn chat có hoạt động gần nhất trong workspace hiện tại. Dùng `<TÊN_BIẾN>` để thêm biến. Khi gửi hoặc sao chép, plugin yêu cầu điền các biến trước. Trong thư viện, **Send & next** gửi prompt và mở lại form trống để điền lượt tiếp theo. |
 | Đổi encoding hiển thị | Dropdown **Encoding** (`Auto (…)` = encoding nhận diện được) |
 | Đổi kiểu tô màu | Dropdown **Highlight** (60+ ngôn ngữ, chia nhóm) |
 | Tìm kiếm | `Ctrl/Cmd+F` · `Enter` / `F3` tới kết quả sau · `Shift+Enter` / `Shift+F3` về kết quả trước<br>Nút `Aa` khớp hoa/thường, `W` khớp nguyên từ, `.*` dùng regex |
@@ -96,7 +99,7 @@ Mọi bộ mã hoá được dựng bằng cách đảo ngược bộ giải mã
 ## Phát triển
 
 ```sh
-orca plugin test .        # 89 test: encoding, convert, tokenizer, search, escape, loại file, worker (kể cả chặn đường dẫn)
+orca plugin test .        # 99 test: encoding, convert, tokenizer, search, escape, loại file, worker (kể cả chặn đường dẫn)
 orca plugin validate .
 orca plugin check .
 orca plugin dev load .    # cần --approve <fingerprint> do Orca in ra

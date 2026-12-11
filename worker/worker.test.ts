@@ -79,6 +79,58 @@ test('serves only the workspace focused in Orca', async () => {
   await fx.done()
 })
 
+test('edit opens the native editor for a file in the focused workspace', async () => {
+  const fx = await fixture()
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [{ id: 'w1', kind: 'folder', name: 'legacy', path: fx.root, branch: null, hostId: null }], truncated: false },
+      'workspace.readContext': { workspaceId: 'w1', branch: '', displayName: 'legacy', terminals: [] },
+      'editor.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    assert.deepEqual(await worker.request('lev.edit', { rootId: 'w1', path: 'SRC/M_test/Frm1.frm' }), { opened: true })
+    await assert.rejects(() => worker.request('lev.edit', { rootId: 'w1', path: '../secret.txt' }))
+    await assert.rejects(() => worker.request('lev.edit', { rootId: 'w1', path: 'SRC' }))
+    assert.deepEqual(host.callsOf('editor.open'), [{ workspaceId: 'w1', path: 'SRC/M_test/Frm1.frm' }])
+    assert.equal(host.callsOf('workspace.open').length, 0)
+  } finally {
+    await worker.deactivate()
+    await fx.done()
+  }
+})
+
+test('edit from a typed folder shows its closest registered local workspace', async () => {
+  const fx = await fixture()
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [
+          { id: 'outer', kind: 'folder', name: 'legacy', path: fx.root, branch: null, hostId: null },
+          { id: 'nested', kind: 'folder', name: 'src', path: join(fx.root, 'SRC'), branch: null, hostId: 'local' },
+          { id: 'remote', kind: 'folder', name: 'remote', path: join(fx.root, 'SRC', 'M_test'), branch: null, hostId: 'ssh:box' }
+        ],
+        truncated: false
+      },
+      'workspace.readContext': { workspaceId: 'outer', branch: '', displayName: 'legacy', terminals: [] },
+      'workspace.open': { opened: true },
+      'editor.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    const { root } = (await worker.request('lev.open', { path: fx.outside })) as { root: { id: string } }
+    await worker.request('lev.edit', { rootId: root.id, path: 'ws/SRC/M_test/Frm1.frm' })
+    await assert.rejects(() => worker.request('lev.edit', { rootId: root.id, path: 'secret.txt' }))
+    assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'nested' }])
+    assert.deepEqual(host.callsOf('editor.open'), [{ workspaceId: 'nested', path: 'M_test/Frm1.frm' }])
+  } finally {
+    await worker.deactivate()
+    await fx.done()
+  }
+})
+
 test('reports SSH or missing focus instead of serving it', async () => {
   const fx = await fixture()
   const remote = await mountWorker(main, { host: hostFocused(fx.root, fx.root, 'remote') })
@@ -328,6 +380,9 @@ test('built-in chats: parsed from orca agent list, focused workspace first, odd 
   assert.equal(ranked[0].inFocus, true)
   assert.deepEqual(main.parseChats({ nope: 1 }, ''), [])
   assert.equal(main.chatPath('abc::D:/x'), 'D:/x')
+  const folderChat = { result: { agents: [{ orcaSessionId: 'folder-chat', kind: 'chat', worktreeId: 'folder:abc' }] } }
+  assert.equal(main.parseChats(folderChat, 'D:/x', 'folder:abc')[0].inFocus, true)
+  assert.equal(main.parseChats(folderChat, 'D:/x', 'folder:other')[0].inFocus, false)
 })
 
 test('clipboard command per platform; Windows reads UTF-8 so Japanese survives', () => {

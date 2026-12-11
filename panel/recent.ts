@@ -6,7 +6,7 @@
 
 export const MAX_TERMS = 10
 export const MAX_FOLDERS = 10
-export const MAX_FILES = 15
+export const MAX_FILES = 10
 export const STORAGE_KEY = 'recent'
 
 /** A file is remembered with the folder it was opened from, so it can be reopened from anywhere. */

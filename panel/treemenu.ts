@@ -60,7 +60,15 @@ export function closeTreeMenu(): void {
 }
 
 /** Opens the menu at a point (kept inside the window); the first item gets the focus. */
-export function showTreeMenu(x: number, y: number, title: string, items: MenuItem[], from: HTMLElement | null): void {
+export function showTreeMenu(
+  x: number,
+  y: number,
+  title: string,
+  items: MenuItem[],
+  from: HTMLElement | null,
+  container = document.body
+): void {
+  if (menu.parentElement !== container) container.append(menu)
   returnFocus = from
   const nodes: Node[] = [h('div', { className: 'title', textContent: title, title })]
   for (const item of items) {
@@ -72,7 +80,7 @@ export function showTreeMenu(x: number, y: number, title: string, items: MenuIte
       'button',
       { type: 'button', className: item.danger ? 'danger' : '', role: 'menuitem' },
       icon(item.icon, 14),
-      item.label,
+      h('span', { className: 'menu-label', textContent: item.label }),
       item.kbd ? h('span', { className: 'kbd', textContent: item.kbd }) : ''
     )
     btn.addEventListener('click', () => {
@@ -84,10 +92,11 @@ export function showTreeMenu(x: number, y: number, title: string, items: MenuIte
   }
   menu.replaceChildren(...nodes)
   menu.hidden = false
+  menu.scrollTop = 0
   const r = menu.getBoundingClientRect()
   menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - r.width - 4))}px`
   menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - r.height - 4))}px`
-  menu.querySelector('button')?.focus()
+  menu.querySelector('button')?.focus({ preventScroll: true })
 }
 
 menu.addEventListener('keydown', (e) => {
@@ -99,6 +108,7 @@ menu.addEventListener('keydown', (e) => {
     buttons[next]?.focus()
   } else if (e.key === 'Escape' || e.key === 'Tab') {
     e.preventDefault()
+    e.stopPropagation()
     closeTreeMenu()
   }
 })
@@ -107,7 +117,12 @@ document.addEventListener('mousedown', (e) => {
 }, true)
 window.addEventListener('blur', closeTreeMenu)
 window.addEventListener('resize', closeTreeMenu)
-document.addEventListener('scroll', closeTreeMenu, true)
+document.addEventListener('scroll', (event) => {
+  const target = event.target
+  const container = menu.parentElement
+  if (target instanceof Node && (menu.contains(target) || (container !== document.body && container?.contains(target)))) return
+  closeTreeMenu()
+}, true)
 
 // ---------------------------------------------------------------------------------------------
 // Dialogs
@@ -146,6 +161,8 @@ export function openSmallDialog(spec: DialogSpec): Promise<void> {
       ),
       h('footer', {}, cancelBtn, okBtn)
     )
+    dialog.setAttribute('aria-label', spec.title)
+    dialog.setAttribute('aria-modal', 'true')
     const overlay = h('div', { className: 'overlay' }, dialog)
     document.body.append(overlay)
     const close = (): void => {
@@ -180,7 +197,7 @@ export function openSmallDialog(spec: DialogSpec): Promise<void> {
       if (e.key === 'Escape') {
         e.preventDefault()
         close()
-      } else if (e.key === 'Enter' && !okBtn.disabled) {
+      } else if (e.key === 'Enter' && e.target !== cancelBtn && !okBtn.disabled) {
         e.preventDefault()
         void submit()
       }

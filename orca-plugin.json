@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "encoding-explorer",
   "name": "Encoding Explorer",
-  "version": "1.4.0",
-  "description": "Explore any local folder as a tree and read every file in any of 45 encodings (UTF-8/16/32, Shift-JIS, CP932, EUC-JP, GBK, GB18030, Big5, EUC-KR, Windows-125x, ISO-8859-x and more): 60+ highlighted languages, search, go to line, convert to a new file, ask AI about selected code, git status colors, and a right-click menu to create, rename, duplicate or move files to the Recycle Bin. Files open read-only: the viewer never writes the original.",
+  "version": "1.5.0",
+  "description": "Browse and manage local files in Orca with Git status and recent history. Preview and convert text in 45 encodings, including Shift-JIS and CP932, with syntax highlighting for 60+ languages. Open files in Orca to edit. Ask AI about selected code, files or folders, and reuse locally saved prompt templates with fill-in variables.",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.291"
