@@ -1,3 +1,4 @@
+import type { GitStatus } from './git'
 // The panel <-> worker contract, declared once: panel/main.ts and worker/main.ts both read it.
 export {}
 
@@ -51,6 +52,25 @@ declare module 'orca' {
       output: { dir: string; entries: Array<{ name: string; kind: 'dir' | 'file' }> }
     }
     /** Puts text on the system clipboard (the panel frame may not use the Clipboard API). */
+    /** Git state of the root folder: branch and changed / untracked / ignored paths. */
+    'lev.git': {
+      input: { rootId: string }
+      output: GitStatus
+    }
+    /**
+     * The tree's right-click menu: create, rename, duplicate, move to the Recycle Bin, reveal.
+     * `path` is the entry (or, for newFile / newFolder, the folder to create in; "" = root).
+     * Returns the path of the new or renamed entry.
+     */
+    'lev.fs': {
+      input: { rootId: string; op: 'newFile' | 'newFolder' | 'rename' | 'duplicate' | 'delete' | 'reveal'; path: string; name?: string }
+      output: { path: string | null }
+    }
+    /** SVG sources of Material Icon Theme icons, by icon name (unknown names are left out). */
+    'lev.icons': {
+      input: { names: string[] }
+      output: { svgs: Record<string, string> }
+    }
     'lev.copy': {
       input: { text: string }
       output: { copied: boolean }

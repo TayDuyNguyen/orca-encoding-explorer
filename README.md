@@ -1,11 +1,13 @@
 # Encoding Explorer for Orca
 
-A **read-only** file explorer and viewer for [Orca](https://orca.dev) that reads every file in its real
+A file explorer and **read-only** viewer for [Orca](https://orca.dev) that reads every file in its real
 encoding. Browse any local folder as a tree, open a file and it is decoded from its raw bytes: Japanese
 and Unicode encodings are detected (UTF-8, Shift-JIS, CP932, EUC-JP, UTF-16/32), any of 45 encodings can
 be picked by hand, and the text is shown with line numbers, syntax highlighting (60+ languages), search
 and go to line. Right-click code to ask an AI chat about it, already decoded. A Convert dialog saves a
-re-encoded copy as a **new file**; the original is never written.
+re-encoded copy as a **new file**; the viewer never writes the original. The tree shows git status
+colors and has a right-click menu (new file / folder, rename, duplicate, delete to the Recycle Bin, copy
+name / path, reveal in File Explorer).
 
 Made for old Japanese Windows sources (`.frm`, `.bas`, `.cls`, `.vbp`, `.sql`, …) saved in
 Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any text file works.
@@ -28,6 +30,7 @@ Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any t
 | Change highlighting | **Highlight** menu: 60+ languages, picked automatically from the file name |
 | Search | `Ctrl/Cmd+F`, `Enter`/`F3` next, `Shift+Enter`/`Shift+F3` previous; `Aa` case, `W` whole word, `.*` regex |
 | Raw bytes of a line | Click its line number: offset and hex appear at the bottom |
+| Manage files in the tree | **Right-click** a file or folder: **New file… / New folder…** (in that folder), **Copy name / path / relative path**, **Reveal in File Explorer**, **Rename…** (`F2`), **Duplicate** (`name copy.ext`), **Delete** (`Del`, asks first, goes to the **Recycle Bin**). Right-click empty space for the root folder. `Shift+Alt+C` copies the path of the focused row |
 | Convert the whole file | **Convert…** or `Ctrl/Cmd+Shift+E` → pick target encoding and line endings → **Save as new file…** |
 
 ## Encodings
@@ -89,12 +92,20 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 
 ## Safety
 
-- **Read-only.** The worker uses only `readdir`, `stat`, `realpath`, `open('r')` and `read`. It never
-  writes, renames or deletes, and makes no network calls. Converted copies are written only through
-  Orca's Save dialog, to a new file you pick.
+- **The viewer is read-only.** Reading uses only `readdir`, `stat`, `realpath`, `open('r')` and `read`,
+  and there are no network calls. Converted copies are written only through Orca's Save dialog, to a
+  new file you pick.
+- **File operations start from the tree's menu or keyboard shortcuts** and follow
+  strict rules (`worker/fileops.ts`, tested): the parent folder must resolve inside the root, an entry
+  is addressed as that folder + its own name (a link is renamed or deleted itself, never its target),
+  direct duplication of links is refused, names are one safe segment (no `\ / : * ? " < > |`, no `..`, no Windows reserved names), **nothing
+  is overwritten** (create, rename and duplicate refuse an existing target), and **delete moves to the
+  Recycle Bin** after a confirmation, so it can be restored. There is no permanent delete. Delete is
+  Windows-only for now.
 - **Two kinds of root only.** The focused **local** Orca workspace (checked on every call; SSH workspaces are refused), or a local folder you typed yourself. Typed paths must be absolute. Reads then go by root id, never by path.
 - **Everything is shown, like Orca's explorer:** hidden files and folders (`.env`, `.git`, `.claude`, ...) and dependency folders (`node_modules`, `vendor`) are in the tree and can be read. The tree loads each folder when you open it, so there is no file limit.
 - **Refused:** absolute paths, `..`, anything that resolves outside the workspace through a symlink, files over 64 MiB.
+- **Git status, read-only.** When the root is inside a git work tree, the worker runs `git --no-optional-locks status --porcelain=v1 -z --ignored=matching -- .` (no shell, so it never touches `.git/index`) every 10 s while the panel is visible. Changed files are colored like VS Code (M modified, A added, R renamed, D deleted, U untracked, C conflict), folders holding changes get a colored dot, ignored paths are dimmed, and the tree header shows the branch and the number of changes. No git, or not a repository: the tree is simply uncolored.
 - **Binary files** (images, executables, archives, Office files, ...) are listed dimmed with a `binary` tag; opening one (or any file with NUL bytes outside UTF-16) says it cannot be converted instead of showing it.
 - File content is HTML-escaped before display (covered by tests).
 
@@ -111,12 +122,14 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 
 ```sh
 orca plugin types .       # writes .orca/types for tsc
-orca plugin test .        # 68 tests: encoding, convert, tokenizer, search, escape, worker
+orca plugin test .        # 89 tests: encoding, convert, tokenizer, search, escape, file kinds, worker
 orca plugin validate .
 orca plugin dev load .    # then --approve <fingerprint> as Orca prints it
 orca plugin open local.encoding-explorer --panel encoding-explorer
 ```
 
 ## License
+
+File and folder icons: [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT); UI icons: [Lucide](https://lucide.dev) (ISC). Both bundled offline — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 [MIT](LICENSE)

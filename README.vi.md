@@ -1,6 +1,6 @@
 # Encoding Explorer
 
-Trình duyệt và xem file **chỉ đọc** cho Orca, đọc mọi file theo đúng encoding gốc. Duyệt thư mục bất kỳ dạng cây; mở file thì plugin đọc raw bytes, tự nhận diện encoding (hoặc chọn tay 1 trong 45 loại), hiển thị kèm số dòng, tô màu 60+ ngôn ngữ, tìm kiếm, đến dòng. Chuột phải vào code để hỏi AI (code đã giải mã sẵn). Có chức năng chuyển cả file sang encoding khác và lưu ra **file mới**. Plugin không bao giờ ghi vào file gốc.
+Trình duyệt file và trình xem **chỉ đọc** cho Orca, đọc mọi file theo đúng encoding gốc. Duyệt thư mục bất kỳ dạng cây; mở file thì plugin đọc raw bytes, tự nhận diện encoding (hoặc chọn tay 1 trong 45 loại), hiển thị kèm số dòng, tô màu 60+ ngôn ngữ, tìm kiếm, đến dòng. Chuột phải vào code để hỏi AI (code đã giải mã sẵn). Có chức năng chuyển cả file sang encoding khác và lưu ra **file mới**. Trình xem không bao giờ ghi vào file gốc. Cây thư mục tô màu theo trạng thái git và có menu chuột phải để tạo, đổi tên, nhân bản, xoá (vào Thùng rác), copy tên/đường dẫn, mở trong File Explorer.
 
 ## Cách mở
 
@@ -10,7 +10,8 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
 3. Bấm vào file để mở. Nút `← Files` hoặc `Alt+←` để quay lại danh sách; nút `↻` để đọc lại file từ đĩa.
 4. **Lịch sử (chung toàn plugin):** thư mục đã mở là chip dưới ô đường dẫn, từ khoá đã dùng là chip dưới ô lọc; bấm để dùng lại, `×` xoá một mục, **Clear** xoá hết. Ô lọc trống thì **Recent files** của mọi thư mục hiện trên cùng (file ở thư mục khác sẽ tự chuyển sang thư mục đó). Lưu trong storage cục bộ của plugin: 10 thư mục, 10 từ khoá, 15 file.
 5. **Đến dòng:** ô **Line** hoặc `Ctrl+G` rồi Enter: `120`, `120:5`, `-1` (dòng cuối), `+10` / `-10` (tính từ dòng đang chọn).
-6. **Hỏi AI:** bôi đen đoạn code (hoặc chỉ trỏ vào một dòng), **chuột phải → Ask AI…**, gõ câu hỏi, Enter. Câu hỏi kèm code (đã giải mã, kèm đường dẫn, số dòng, encoding) được gửi vào **chat Orca** bạn chọn (mặc định là chat của workspace đang mở, gửi bằng `orca agent send`; chat đang bận thì xếp hàng) hoặc agent AI trong terminal Orca, rồi Orca chuyển sang workspace/khung đó. Không bao giờ gõ vào terminal shell thường; không có chat nào thì Enter sẽ copy.
+6. **Quản lý file trong cây:** **chuột phải** vào file/thư mục: **New file… / New folder…** (tạo trong thư mục đó), **Copy name / Copy path / Copy relative path**, **Reveal in File Explorer**, **Rename…** (`F2`), **Duplicate** (tạo `tên copy.đuôi`), **Delete** (`Del`, hỏi xác nhận, chuyển vào **Thùng rác** nên khôi phục được). Chuột phải vào khoảng trống để thao tác ở thư mục gốc. `Shift+Alt+C` copy đường dẫn của dòng đang chọn.
+7. **Hỏi AI:** bôi đen đoạn code (hoặc chỉ trỏ vào một dòng), **chuột phải → Ask AI…**, gõ câu hỏi, Enter. Câu hỏi kèm code (đã giải mã, kèm đường dẫn, số dòng, encoding) được gửi vào **chat Orca** bạn chọn (mặc định là chat của workspace đang mở, gửi bằng `orca agent send`; chat đang bận thì xếp hàng) hoặc agent AI trong terminal Orca, rồi Orca chuyển sang workspace/khung đó. Không bao giờ gõ vào terminal shell thường; không có chat nào thì Enter sẽ copy.
 
 **Vì sao là panel mà không phải custom editor?** Orca 1.4.304 chỉ đưa raw bytes cho custom editor (`contentKind: "bytes"`) khi file bị coi là **nhị phân**; file `.frm` Shift-JIS bị coi là text và đọc theo UTF-8. Vì vậy panel dùng **worker** (Node) đọc raw bytes bằng `fs`.
 
@@ -24,7 +25,8 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
 
 ## Bảo mật của worker (`worker/main.ts`)
 
-- **Chỉ đọc.** Worker chỉ dùng `readdir`, `stat`, `realpath`, `open('r')` và `read`. Không có lệnh ghi, đổi tên, xoá hay truy cập mạng.
+- **Trình xem chỉ đọc.** Phần đọc chỉ dùng `readdir`, `stat`, `realpath`, `open('r')` và `read`, không truy cập mạng.
+- **Thao tác file chạy từ menu hoặc phím tắt của cây**, theo luật chặt (`worker/fileops.ts`, có test): thư mục cha phải nằm trong thư mục gốc; mục được trỏ bằng thư mục cha + tên của chính nó (symlink thì đổi tên/xoá chính link, không đụng file đích); không nhân bản trực tiếp symlink, tên phải là một đoạn hợp lệ (không `\ / : * ? " < > |`, không `..`, không tên dành riêng của Windows); **không bao giờ ghi đè** (tạo, đổi tên, nhân bản đều từ chối khi đích đã tồn tại); **xoá = chuyển vào Thùng rác** sau khi xác nhận, khôi phục được, không có xoá vĩnh viễn. Hiện chỉ hỗ trợ xoá trên Windows.
 - **Chỉ 2 loại gốc.** Workspace local đang focus trong Orca (kiểm tra lại mỗi lần gọi, SSH bị từ chối), hoặc thư mục local do chính bạn gõ đường dẫn. Đường dẫn phải tuyệt đối. Sau đó panel chỉ gửi id, không gửi đường dẫn.
 - **Từ chối:**
   - đường dẫn tuyệt đối, đường dẫn có `..`;
@@ -32,6 +34,7 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
   - file lớn hơn 64 MiB.
 - **Đọc theo khúc 512 KiB**, vì mỗi câu trả lời của worker tối đa 1 MiB.
 - **Hiện tất cả như Explorer của Orca:** file/thư mục ẩn (`.env`, `.git`, `.claude`…) và `node_modules`, `vendor` đều có trong cây và mở được. Cây nạp từng thư mục khi bạn mở nên không giới hạn số file (tối đa 10.000 mục mỗi thư mục).
+- **Trạng thái Git (chỉ đọc).** Nếu thư mục nằm trong một repo git, worker chạy `git --no-optional-locks status --porcelain=v1 -z --ignored=matching -- .` (không qua shell, không đụng `.git/index`) mỗi 10 giây khi panel đang hiện. File thay đổi được tô màu như VS Code (M sửa, A thêm, R đổi tên, D xoá, U chưa track, C xung đột), thư mục chứa thay đổi có chấm màu, file bị ignore bị làm mờ, đầu cây hiện tên nhánh và số thay đổi. Không có git hoặc không phải repo thì cây giữ nguyên, không tô màu.
 - **Ô lọc (tìm kiếm)** dùng chỉ mục bỏ qua `.git`, `node_modules`, `vendor`, `bower_components`, `__pycache__`, dừng ở 200.000 file.
 
 ## Cách nhận diện encoding (`editor/encoding.ts`)
@@ -83,7 +86,7 @@ Mọi bộ mã hoá được dựng bằng cách đảo ngược bộ giải mã
 - Có map các ký tự hay gặp khi nguồn là UTF-8: wave dash `〜` → `0x8160`, dấu trừ `−` → `0x817C`, ¢ £ ¬ ‖ —.
 
 
-## Bảo đảm chỉ đọc và chỉ chạy local
+## Bảo đảm trình xem chỉ đọc và chỉ chạy local
 
 - Viewer chỉ hiển thị bytes worker gửi lên, không có lệnh ghi ngược, nên file gốc giữ nguyên encoding và nội dung. Bản chuyển đổi chỉ được ghi qua `orca.files.saveAs`, ra file mới do bạn chọn sau khi bấm nút.
 - Plugin không gọi mạng. Toàn bộ việc giải mã dùng `TextDecoder` của trình duyệt, không có thư viện ngoài.
@@ -93,7 +96,7 @@ Mọi bộ mã hoá được dựng bằng cách đảo ngược bộ giải mã
 ## Phát triển
 
 ```sh
-orca plugin test .        # 68 test: encoding, convert, tokenizer, search, escape, worker (kể cả chặn đường dẫn)
+orca plugin test .        # 89 test: encoding, convert, tokenizer, search, escape, loại file, worker (kể cả chặn đường dẫn)
 orca plugin validate .
 orca plugin check .
 orca plugin dev load .    # cần --approve <fingerprint> do Orca in ra
@@ -103,3 +106,5 @@ orca plugin open local.encoding-explorer --panel encoding-explorer
 Giới hạn hiện tại:
 - Lưới hiển thị là danh sách ảo (chỉ dựng các dòng đang thấy). Vì vậy bôi đen để copy chỉ lấy được những dòng đang có trên DOM; muốn copy cả file thì dùng Source.
 - Worker không đọc file lớn hơn 64 MiB.
+
+Icon file và thư mục: [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT); icon giao diện: [Lucide](https://lucide.dev) (ISC). Cả hai đóng gói sẵn trong plugin, không tải mạng khi chạy — xem [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -29,6 +29,7 @@ import {
   type Mark
 } from './highlight'
 import { findMatches, type Match, type SearchOptions, parseLineTarget } from './search'
+import { icon, type IconName } from '../shared/icons'
 import { EOL_MODES, TARGETS, convertText, targetLabel, type ConvertResult, type EolMode, type TargetId } from './convert'
 
 const LINE_HEIGHT = 20
@@ -50,33 +51,59 @@ body {
 }
 .lev { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-  padding: 6px 10px; border-bottom: 1px solid var(--orca-border, #333);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
+  padding: 6px 8px; border-bottom: 1px solid var(--orca-border, #333);
   background: var(--orca-card, #252526);
 }
-.bar label { display: inline-flex; align-items: center; gap: 4px; color: var(--orca-muted-foreground, #aaa); }
+.bar label.pick { display: inline-flex; align-items: center; gap: 5px; color: var(--orca-muted-foreground, #aaa); }
+.bar .sep { width: 1px; height: 18px; background: var(--orca-border, #3a3a3a); }
 select, input, button {
   font: inherit; color: var(--orca-foreground, #e6e6e6);
   background: var(--orca-background, #1e1e1e);
-  border: 1px solid var(--orca-input, #444); border-radius: 4px; height: 24px;
+  border: 1px solid var(--orca-input, #3f3f46); border-radius: 6px; height: 28px;
+  transition: border-color .12s, background-color .12s, box-shadow .12s;
 }
-select { padding: 0 4px; }
-input { padding: 0 6px; width: 200px; }
-button { padding: 0 7px; cursor: pointer; }
-button[aria-pressed="true"] { background: var(--orca-accent, #094771); color: var(--orca-accent-foreground, #fff); }
-select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
+select { padding: 0 6px; cursor: pointer; }
+input { padding: 0 8px; width: 200px; }
+input::placeholder { color: var(--orca-muted-foreground, #888); opacity: .8; }
+button { padding: 0 10px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+select:hover, input:hover, button:hover { border-color: color-mix(in srgb, var(--orca-foreground, #fff) 28%, var(--orca-input, #3f3f46)); }
+button[aria-pressed="true"] { background: color-mix(in srgb, var(--orca-primary, #3b82f6) 22%, transparent);
+  border-color: var(--orca-primary, #3b82f6); color: var(--orca-foreground, #fff); }
+select:focus-visible, input:focus-visible, button:focus-visible { outline: none; border-color: var(--orca-ring, #3b82f6);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--orca-ring, #3b82f6) 30%, transparent); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.ico { flex: 0 0 auto; display: block; }
+/* Icon-only buttons: borderless until hovered. */
+.icon-btn { width: 28px; padding: 0; border-color: transparent; background: none; color: var(--orca-muted-foreground, #bbb); }
+.icon-btn:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 9%, transparent); border-color: transparent;
+  color: var(--orca-foreground, #fff); }
+.icon-btn.small { width: 22px; height: 22px; border-radius: 5px; }
+.ghost-btn { border-color: transparent; background: none; color: var(--orca-muted-foreground, #bbb); padding: 0 8px 0 6px; }
+.ghost-btn:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 9%, transparent); border-color: transparent;
+  color: var(--orca-foreground, #fff); }
+/* An input with an icon inside on the left. */
+.field { position: relative; display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
+.field > input { width: 100%; padding-left: 28px; }
+.field > .lead { position: absolute; left: 9px; pointer-events: none; color: var(--orca-muted-foreground, #888); }
+.field:focus-within > .lead { color: var(--orca-ring, #3b82f6); }
 .ro {
-  padding: 2px 8px; border-radius: 999px; font-weight: 600;
-  background: var(--orca-muted, #333); color: var(--orca-muted-foreground, #ccc);
+  display: inline-flex; align-items: center; gap: 5px; height: 22px;
+  padding: 0 9px; border-radius: 999px; font-weight: 600; font-size: 11px;
+  background: color-mix(in srgb, #22c55e 14%, transparent); color: #4ade80;
 }
+html.light .ro { color: #15803d; }
 .search { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
-.goto { width: 110px; }
+.search .field { flex: 0 1 220px; }
+.search .field.goto-field { flex: 0 0 120px; }
+.search .tog { width: 28px; padding: 0; }
 .goto[aria-invalid="true"] { border-color: var(--orca-destructive, #c33); }
-.count { min-width: 64px; text-align: right; color: var(--orca-muted-foreground, #aaa); font-variant-numeric: tabular-nums; }
+.count { min-width: 56px; text-align: right; color: var(--orca-muted-foreground, #aaa); font-variant-numeric: tabular-nums; font-size: 11px; }
 .notice {
-  padding: 4px 10px; font-size: 12px;
-  background: color-mix(in srgb, var(--orca-destructive, #c33) 18%, transparent);
-  border-bottom: 1px solid var(--orca-border, #333);
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; font-size: 12px;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, #f59e0b 35%, transparent);
 }
 .notice[hidden] { display: none; }
 .view {
@@ -87,7 +114,30 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px s
 }
 .inner { position: relative; }
 .row { position: absolute; left: 0; right: 0; height: ${LINE_HEIGHT}px; display: flex; white-space: pre; }
-.row.selected .code, .row.selected .ln { background: var(--orca-accent, #094771); }
+/* Line highlights, strongest last: lines with a search hit, the line of the current hit, the selected
+   (jumped-to or clicked) line. The gutter carries a colored bar so the line stands out while scrolling. */
+.row.hit-line .code { background: rgba(234, 179, 8, .10); }
+.row.hit-line .ln { color: #eab308; box-shadow: inset 3px 0 0 rgba(234, 179, 8, .55); }
+.row.cur-line .code { background: rgba(249, 115, 22, .20); box-shadow: inset 0 1px 0 rgba(249, 115, 22, .45), inset 0 -1px 0 rgba(249, 115, 22, .45); }
+.row.cur-line .ln { color: #fb923c; font-weight: 700; box-shadow: inset 3px 0 0 #f97316; background: color-mix(in srgb, #f97316 16%, var(--orca-background, #1e1e1e)); }
+.row.selected .code { background: rgba(56, 189, 248, .20); box-shadow: inset 0 1px 0 rgba(56, 189, 248, .55), inset 0 -1px 0 rgba(56, 189, 248, .55); }
+.row.selected .ln { color: #7dd3fc; font-weight: 700; box-shadow: inset 3px 0 0 #38bdf8; background: color-mix(in srgb, #38bdf8 18%, var(--orca-background, #1e1e1e)); }
+/* A short pulse on the line just jumped to; a negative delay keeps it in step across re-renders. */
+@keyframes lev-flash { from { background-color: rgba(250, 204, 21, .55); } to { background-color: transparent; } }
+.row.flash::after { content: ''; position: absolute; inset: 0; pointer-events: none; animation: lev-flash 1.2s ease-out var(--flash-delay, 0ms) forwards; }
+html.light .row.hit-line .code { background: rgba(234, 179, 8, .14); }
+html.light .row.hit-line .ln { color: #a16207; box-shadow: inset 3px 0 0 #eab308; }
+html.light .row.cur-line .code { background: rgba(249, 115, 22, .16); }
+html.light .row.cur-line .ln { color: #c2410c; }
+html.light .row.selected .code { background: rgba(14, 165, 233, .16); box-shadow: inset 0 1px 0 rgba(14, 165, 233, .5), inset 0 -1px 0 rgba(14, 165, 233, .5); }
+html.light .row.selected .ln { color: #0369a1; }
+/* Overview ruler on the right: where the hits (yellow), current hit (orange) and selected line (blue) are. */
+.view-wrap { flex: 1; min-height: 0; position: relative; display: flex; }
+.view-wrap .view { flex: 1; }
+.ruler { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; pointer-events: none; z-index: 3; }
+.ruler i { position: absolute; left: 1px; right: 1px; height: 3px; border-radius: 1px; background: #eab308; opacity: .85; }
+.ruler i.cur { background: #f97316; height: 4px; opacity: 1; left: 0; right: 0; }
+.ruler i.sel { background: #38bdf8; height: 4px; opacity: 1; left: 0; right: 0; }
 .ln {
   position: sticky; left: 0; z-index: 1; flex: 0 0 var(--gutter); box-sizing: border-box;
   padding-right: 10px; text-align: right; cursor: pointer; user-select: none;
@@ -103,8 +153,10 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px s
 }
 .status .hex { font-family: var(--orca-font-mono, ui-monospace, monospace); color: var(--orca-foreground, #e6e6e6); white-space: pre-wrap; word-break: break-all; flex-basis: 100%; }
 .status .hex:empty { display: none; }
-mark.hit { background: rgba(234, 179, 8, .35); color: inherit; border-radius: 2px; }
-mark.hit.current { background: rgba(249, 115, 22, .75); outline: 1px solid rgba(249, 115, 22, 1); }
+mark.hit { background: rgba(234, 179, 8, .45); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px rgba(234, 179, 8, .6); }
+mark.hit.current { background: #f97316; color: #fff; box-shadow: 0 0 0 2px rgba(249, 115, 22, .45); }
+mark.hit.current * { color: inherit !important; }
+html.light mark.hit { background: rgba(250, 204, 21, .55); }
 .t-kw { color: #569cd6; } .t-type { color: #4ec9b0; } .t-str { color: #ce9178; }
 .t-com { color: #6a9955; font-style: italic; } .t-num { color: #b5cea8; }
 .t-sec { color: #c586c0; font-weight: 600; } .t-key { color: #9cdcfe; } .t-op { color: #d4d4d4; }
@@ -112,16 +164,19 @@ html.light .t-kw { color: #0000c0; } html.light .t-type { color: #267f99; } html
 html.light .t-com { color: #008000; } html.light .t-num { color: #098658; }
 html.light .t-sec { color: #af00db; } html.light .t-key { color: #001080; } html.light .t-op { color: #333; }
 .empty { padding: 24px; color: var(--orca-muted-foreground, #aaa); }
-.convert-btn { font-weight: 600; }
+.convert-btn { font-weight: 500; }
 .ctx-menu {
   position: fixed; z-index: 20; min-width: 180px; padding: 4px; display: grid;
   background: var(--orca-popover, #252526); color: var(--orca-popover-foreground, #e6e6e6);
   border: 1px solid var(--orca-border, #444); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
 }
 .ctx-menu[hidden] { display: none; }
-.ctx-menu button { height: 26px; border: 0; border-radius: 4px; background: none; text-align: left; padding: 0 10px; }
+.ctx-menu button { height: 28px; border: 0; border-radius: 5px; background: none; justify-content: flex-start; padding: 0 10px; gap: 8px; }
 .ctx-menu button:hover, .ctx-menu button:focus-visible { background: var(--orca-accent, #094771); color: var(--orca-accent-foreground, #fff); outline: none; }
-.ctx-menu .hint { padding: 2px 10px 4px; font-size: 11px; color: var(--orca-muted-foreground, #aaa); }
+.ctx-menu .hint { padding: 4px 10px 6px; font-size: 11px; color: var(--orca-muted-foreground, #aaa);
+  border-bottom: 1px solid var(--orca-border, #3a3a3a); margin-bottom: 4px; }
+.ctx-menu .ai { color: #c4b5fd; } html.light .ctx-menu .ai { color: #7c3aed; }
+.ctx-menu button:hover .ai, .ctx-menu button:focus-visible .ai { color: inherit; }
 .overlay {
   position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-start; justify-content: center;
   padding-top: 48px; background: rgba(0, 0, 0, .45);
@@ -133,7 +188,8 @@ html.light .t-sec { color: #af00db; } html.light .t-key { color: #001080; } html
   border: 1px solid var(--orca-border, #444); border-radius: var(--orca-radius, 8px);
   box-shadow: 0 12px 40px rgba(0, 0, 0, .4);
 }
-.dialog h2 { margin: 0; padding: 12px 16px; font-size: 14px; border-bottom: 1px solid var(--orca-border, #444); }
+.dialog h2 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 14px 16px; font-size: 14px;
+  border-bottom: 1px solid var(--orca-border, #444); }
 .dialog .body { padding: 12px 16px; overflow: auto; display: grid; gap: 10px; }
 .dialog .grid { display: grid; grid-template-columns: 120px 1fr; gap: 8px 12px; align-items: center; }
 .dialog .grid > span { color: var(--orca-muted-foreground, #aaa); }
@@ -157,8 +213,9 @@ html.light .t-sec { color: #af00db; } html.light .t-key { color: #001080; } html
 .dialog footer { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 10px 16px;
   border-top: 1px solid var(--orca-border, #444); }
 .dialog footer .result { margin-right: auto; color: var(--orca-muted-foreground, #aaa); }
-.dialog footer button { height: 30px; padding: 0 14px; }
-.primary { background: var(--orca-primary, #0e639c); color: var(--orca-primary-foreground, #fff); border-color: transparent; font-weight: 600; }
+.dialog footer button { height: 32px; padding: 0 14px; }
+.primary { background: var(--orca-primary, #2563eb); color: var(--orca-primary-foreground, #fff); border-color: transparent; font-weight: 600; }
+.primary:hover:not(:disabled) { filter: brightness(1.1); border-color: transparent; }
 .primary:disabled { opacity: .5; cursor: not-allowed; }
 `
 document.head.append(style)
@@ -180,8 +237,9 @@ const el = <K extends keyof HTMLElementTagNameMap>(
 const encSelect = el('select', { title: 'Display encoding (the file is never re-encoded)' })
 const langSelect = el('select', { title: 'Syntax highlighting' })
 const query = el('input', { type: 'search', placeholder: 'Search (Ctrl+F)', spellcheck: false })
-const toggle = (label: string, title: string): HTMLButtonElement => {
-  const b = el('button', { type: 'button', title, textContent: label })
+const toggle = (name: IconName, title: string): HTMLButtonElement => {
+  const b = el('button', { type: 'button', className: 'tog', title }, icon(name, 16))
+  b.setAttribute('aria-label', title)
   b.setAttribute('aria-pressed', 'false')
   b.addEventListener('click', () => {
     b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true')
@@ -197,23 +255,31 @@ const lineInput = el('input', {
   title: 'Go to line (Ctrl+G): 120, -1 = last line, +10 / -10 = relative to the selected line',
   spellcheck: false
 })
-const caseBtn = toggle('Aa', 'Match case')
-const wordBtn = toggle('W', 'Whole word')
-const regexBtn = toggle('.*', 'Regular expression')
+const caseBtn = toggle('case-sensitive', 'Match case')
+const wordBtn = toggle('whole-word', 'Whole word')
+const regexBtn = toggle('regex', 'Regular expression')
 const count = el('span', { className: 'count' })
-const prevBtn = el('button', { type: 'button', title: 'Previous match (Shift+Enter)', textContent: '↑' })
-const nextBtn = el('button', { type: 'button', title: 'Next match (Enter / F3)', textContent: '↓' })
+const prevBtn = el('button', { type: 'button', className: 'icon-btn', title: 'Previous match (Shift+Enter)' }, icon('arrow-up', 15))
+const nextBtn = el('button', { type: 'button', className: 'icon-btn', title: 'Next match (Enter / F3)' }, icon('arrow-down', 15))
 const notice = el('div', { className: 'notice', hidden: true })
 const inner = el('div', { className: 'inner' })
 const view = el('div', { className: 'view', tabIndex: 0 }, inner)
+const ruler = el('div', { className: 'ruler', ariaHidden: 'true' })
+const viewWrap = el('div', { className: 'view-wrap' }, view, ruler)
 const status = el('div', { className: 'status' })
 const hex = el('div', { className: 'hex' })
 const convertBtn = el('button', {
   type: 'button',
   className: 'convert-btn',
-  title: 'Convert the whole file to another encoding and save it as a new file (Ctrl+Shift+E)',
-  textContent: 'Convert…'
+  title: 'Convert the whole file to another encoding and save it as a new file (Ctrl+Shift+E)'
 })
+convertBtn.append(icon('replace', 14), 'Convert…')
+/** An input with an icon drawn inside it on the left. */
+const field = (name: IconName, input: HTMLInputElement, className = ''): HTMLLabelElement => {
+  const f = el('label', { className: `field${className ? ` ${className}` : ''}` })
+  f.append(icon(name, 14, 'lead'), input)
+  return f
+}
 
 /** Fills a select with options grouped under <optgroup> labels (Unicode, Japanese, Chinese, ...). */
 function fillGrouped(select: HTMLSelectElement, items: ReadonlyArray<{ id: string; label: string; group: string }>): void {
@@ -244,14 +310,25 @@ export const viewerRoot = el(
     el(
       'div',
       { className: 'bar' },
-      el('span', { className: 'ro', title: 'This viewer never writes to the file', textContent: 'Read-only' }),
-      el('label', {}, 'Encoding', encSelect),
-      el('label', {}, 'Highlight', langSelect),
+      el('span', { className: 'ro', title: 'This viewer never writes to the file' }, icon('lock', 12), 'Read-only'),
+      el('label', { className: 'pick', title: 'Encoding' }, icon('binary', 15), encSelect),
+      el('label', { className: 'pick', title: 'Highlight' }, icon('braces', 15), langSelect),
       convertBtn,
-      el('div', { className: 'search' }, lineInput, query, caseBtn, wordBtn, regexBtn, count, prevBtn, nextBtn)
+      el(
+        'div',
+        { className: 'search' },
+        field('text-cursor-input', lineInput, 'goto-field'),
+        field('search', query),
+        caseBtn,
+        wordBtn,
+        regexBtn,
+        count,
+        prevBtn,
+        nextBtn
+      )
     ),
     notice,
-    view,
+    viewWrap,
     status
   )
 
@@ -395,19 +472,69 @@ function render(): void {
   const first = Math.max(0, Math.floor(view.scrollTop / LINE_HEIGHT) - OVERSCAN)
   const last = Math.min(lines.length, Math.ceil((view.scrollTop + view.clientHeight) / LINE_HEIGHT) + OVERSCAN)
   let mi = firstMatchAtOrAfter(matches, first)
+  const curLine = current >= 0 ? matches[current].line : -1
+  const flashAge = performance.now() - flash.at
+  const flashing = flash.line >= 0 && flashAge < FLASH_MS
   let html = ''
   for (let i = first; i < last; i++) {
     const marks: Mark[] = []
+    const hasHit = mi < matches.length && matches[mi].line === i
     while (mi < matches.length && matches[mi].line === i) {
       marks.push({ start: matches[mi].start, end: matches[mi].end, current: mi === current })
       mi++
     }
     const tokens = tokenizeLine(lines[i], language, states[i])
     html +=
-      `<div class="row${selected === i ? ' selected' : ''}" style="top:${i * LINE_HEIGHT}px" data-line="${i}">` +
+      `<div class="row${hasHit ? ' hit-line' : ''}${curLine === i ? ' cur-line' : ''}${selected === i ? ' selected' : ''}` +
+      `${flashing && flash.line === i ? ' flash' : ''}" style="top:${i * LINE_HEIGHT}px` +
+      `${flashing && flash.line === i ? `;--flash-delay:-${Math.round(flashAge)}ms` : ''}" data-line="${i}">` +
       `<span class="ln">${i + 1}</span><span class="code">${renderLine(lines[i], tokens, marks)}</span></div>`
   }
   inner.innerHTML = html
+  drawRuler()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Jump pulse and overview ruler
+// ---------------------------------------------------------------------------------------------
+const FLASH_MS = 1200
+const flash = { line: -1, at: 0 }
+
+/** Pulse a line once (after a jump, or when stepping to the next hit). */
+function pulse(line: number): void {
+  flash.line = line
+  flash.at = performance.now()
+}
+
+/** At most this many ticks: a big file with many hits still draws quickly. */
+const MAX_TICKS = 2000
+let rulerKey = ''
+
+function drawRuler(): void {
+  if (!state) return
+  const { lines, matches, current, selected } = state
+  const n = Math.max(1, lines.length)
+  const key = `${n}|${matches.length}|${current}|${selected}|${view.clientHeight}`
+  if (key === rulerKey) return
+  rulerKey = key
+  // Only a file taller than the view needs a map of where things are.
+  if (n * LINE_HEIGHT <= view.clientHeight) {
+    ruler.replaceChildren()
+    return
+  }
+  const height = view.clientHeight
+  const ticks: string[] = []
+  const seen = new Set<number>()
+  const step = Math.max(1, Math.ceil(matches.length / MAX_TICKS))
+  for (let k = 0; k < matches.length; k += step) {
+    const y = Math.floor((matches[k].line / n) * (height - 3))
+    if (seen.has(y)) continue
+    seen.add(y)
+    ticks.push(`<i style="top:${y}px"></i>`)
+  }
+  if (current >= 0) ticks.push(`<i class="cur" style="top:${Math.floor((matches[current].line / n) * (height - 4))}px"></i>`)
+  if (selected !== null) ticks.push(`<i class="sel" style="top:${Math.floor((selected / n) * (height - 4))}px"></i>`)
+  ruler.innerHTML = ticks.join('')
 }
 
 view.addEventListener('scroll', scheduleRender, { passive: true })
@@ -452,6 +579,7 @@ function step(delta: number): void {
   if (!state || state.matches.length === 0) return
   const n = state.matches.length
   state.current = (state.current + delta + n) % n
+  pulse(state.matches[state.current].line)
   updateCount()
   revealCurrent()
 }
@@ -607,8 +735,8 @@ function selectionContext(): { startLine: number; endLine: number; text: string 
   return text.trim() ? { startLine: a, endLine: b, text } : null
 }
 
-const askItem = el('button', { type: 'button', textContent: 'Ask AI…' })
-const copyItem = el('button', { type: 'button', textContent: 'Copy' })
+const askItem = el('button', { type: 'button' }, icon('sparkles', 15, 'ai'), 'Ask AI…')
+const copyItem = el('button', { type: 'button' }, icon('copy', 15), 'Copy')
 const menuHint = el('div', { className: 'hint' })
 const ctxMenu = el('div', { className: 'ctx-menu', hidden: true }, menuHint, askItem, copyItem)
 ctxMenu.setAttribute('role', 'menu')
@@ -784,6 +912,7 @@ function jumpToLine(index: number): void {
   if (!state) return
   closeDialog()
   state.selected = index
+  pulse(index)
   view.scrollTop = Math.max(0, index * LINE_HEIGHT - view.clientHeight / 3)
   render()
   updateStatus()

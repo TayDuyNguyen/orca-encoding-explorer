@@ -1,7 +1,7 @@
 /**
  * Worker for the Encoding Explorer panel: lists the files of a local folder and reads their
- * raw bytes. READ-ONLY: it only uses readdir / stat / realpath / open('r') / read; it
- * never writes, renames or deletes, and it never opens the network.
+ * raw bytes. The viewer reads files and the tree delegates file operations to fileops.ts.
+ * The worker does not open network connections.
  *
  * Two kinds of root are served: the workspace focused in Orca (checked on every call), and a local
  * folder the user typed into the panel (`lev.open`), registered under an id for this session. The
@@ -14,6 +14,9 @@ import { open, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentTarget, CurrentRoot, OpenedRoot } from '../shared/protocol'
+import { MATERIAL_SVGS } from './material-svgs'
+import { parsePorcelain, type GitStatus } from '../shared/git'
+import { fileOp } from './fileops'
 
 /** Folders the search scan does not enter (huge, rarely searched); the tree still shows them. */
 const SKIP_DIRS = new Set(['node_modules', 'vendor', 'bower_components', '__pycache__', '.git'])
@@ -167,6 +170,19 @@ export async function readChunk(file: string, offset: number): Promise<{ size: n
  * Turns what the user typed or pasted into a path: trims it, drops surrounding quotes (Windows
  * "Copy as path") and accepts file:// links. Returns null when nothing usable is left.
  */
+/** At most this many icons per request (a tree view needs a few dozen). */
+const MAX_ICONS = 300
+
+/** The SVG sources of the named icons; unknown names are skipped. */
+export function iconSvgs(names: unknown): { svgs: Record<string, string> } {
+  const svgs: Record<string, string> = {}
+  if (!Array.isArray(names)) return { svgs }
+  for (const name of names.slice(0, MAX_ICONS)) {
+    if (typeof name === 'string' && Object.prototype.hasOwnProperty.call(MATERIAL_SVGS, name)) svgs[name] = MATERIAL_SVGS[name]
+  }
+  return { svgs }
+}
+
 export function normalizeInput(input: unknown): string | null {
   if (typeof input !== 'string') return null
   let p = input.trim().replace(/^(["'])(.*)\1$/, '$2').trim()
@@ -356,6 +372,35 @@ function runCapture(
       done(new TextDecoder().decode(all))
     })
   })
+}
+
+/** Arguments for one status of the root folder: untracked and ignored folders come as one entry. */
+export const GIT_STATUS_ARGS = [
+  'status',
+  '--porcelain=v1',
+  '-z',
+  '-b',
+  '--ignored=matching',
+  '--untracked-files=normal',
+  '--',
+  '.'
+]
+const GIT_TIMEOUT_MS = 20_000
+
+/** Git state of a folder; not a repository (or no git on PATH) gives `repo: false`. */
+async function gitStatus(rootPath: string): Promise<GitStatus> {
+  const none: GitStatus = { repo: false, branch: null, entries: [], truncated: false }
+  try {
+    // "true" then the root's path below the repository top ("" at the top itself).
+    const head = await runCapture('git', ['--no-optional-locks', '-C', rootPath, 'rev-parse', '--is-inside-work-tree', '--show-prefix'], GIT_TIMEOUT_MS)
+    const [inside, prefix = ''] = head.split(/\r?\n/)
+    if (inside.trim() !== 'true') return none
+    // --no-optional-locks: plain `git status` may refresh .git/index; this explorer never writes.
+    const out = await runCapture('git', ['--no-optional-locks', '-C', rootPath, ...GIT_STATUS_ARGS], GIT_TIMEOUT_MS)
+    return { repo: true, ...parsePorcelain(out, prefix.trim()) }
+  } catch {
+    return none
+  }
 }
 
 /** Shows the native folder dialog; null when the user cancels. */
@@ -593,6 +638,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('lev.pickFolder', async ({ start }) => ({ path: await pickFolder(start) }))
   orca.panels.handle('lev.complete', ({ path }) => completePath(path))
+  orca.panels.handle('lev.icons', ({ names }) => iconSvgs(names))
   orca.panels.handle('lev.copy', async ({ text }) => {
     if (typeof text !== 'string' || text.length > MAX_PROMPT * 4) throw refuse('invalid_params', 'Nothing to copy.')
     await copyToClipboard(text)
@@ -630,6 +676,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
+  orca.panels.handle('lev.fs', async ({ rootId, op, path, name }) =>
+    fileOp((await focusedRoot(orca, rootId, opened)).path, op, path, name)
+  )
+  orca.panels.handle('lev.git', async ({ rootId }) => gitStatus((await focusedRoot(orca, rootId, opened)).path))
   orca.panels.handle('lev.dir', async ({ rootId, path }) => {
     const root = await focusedRoot(orca, rootId, opened)
     return listDir(root.path, path)

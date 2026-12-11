@@ -8,9 +8,14 @@ import '../shared/protocol'
 import { onAsk, setClipboardWriter, showFile, showMessage, viewerRoot } from '../editor/viewer'
 import { detectBom, detectEncoding } from '../editor/encoding'
 import { RecentStore } from './recent'
+import { icon, type IconName } from '../shared/icons'
+import { fileImg, folderImg, isBinaryName, setIconLoader } from './filekinds'
+import { GIT_LABEL, GitDecor, type GitCode } from '../shared/git'
 import { copyText, openAsk } from './ask'
 import { attachSuggest, type Suggestion } from './suggest'
 import { ancestors, buildTree, visibleRows, type Folder, type Row } from './tree'
+import { nameProblem, stemRange } from './names'
+import { openSmallDialog, showTreeMenu, type MenuItem } from './treemenu'
 
 
 const style = document.createElement('style')
@@ -19,60 +24,129 @@ html, body { height: 100%; }
 .pane { display: flex; flex-direction: column; height: 100vh; }
 .pane > [hidden] { display: none !important; }
 .files { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.files-head { display: grid; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--orca-border, #333);
+.files-head { display: grid; gap: 8px; padding: 10px 10px 8px; border-bottom: 1px solid var(--orca-border, #333);
   background: var(--orca-card, #252526); }
-.files-head .row1 { display: flex; gap: 6px; }
-.files-head .path-input { flex: 1; min-width: 0; font-family: var(--orca-font-mono, ui-monospace, Consolas, monospace); }
-.files-head .path-input[aria-invalid="true"] { border-color: var(--orca-destructive, #c33); }
-.ws-source { font-size: 11px; color: var(--orca-muted-foreground, #aaa); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-head .row1 { display: flex; gap: 4px; align-items: center; }
+.path-input { font-family: var(--orca-font-mono, ui-monospace, Consolas, monospace); font-size: 12px; }
+.path-input[aria-invalid="true"] { border-color: var(--orca-destructive, #c33) !important; }
+.ws-source { display: flex; align-items: center; gap: 6px; min-height: 16px; font-size: 11px;
+  color: var(--orca-muted-foreground, #aaa); overflow: hidden; white-space: nowrap; }
+.ws-source .txt { overflow: hidden; text-overflow: ellipsis; }
+.ws-source .ico { flex: 0 0 auto; opacity: .8; }
 .ws-source.error { color: var(--orca-destructive, #f66); }
-.trow { display: flex; align-items: center; gap: 4px; width: 100%; height: 22px; border: 0; border-radius: 0;
-  background: none; text-align: left; padding: 0 8px 0 6px; cursor: pointer; white-space: nowrap; font-size: 13px; }
-.trow:hover { background: color-mix(in srgb, var(--orca-accent, #094771) 45%, transparent); }
-.trow:focus-visible, .trow.current { background: var(--orca-accent, #094771); color: var(--orca-accent-foreground, #fff); outline: none; }
-.trow .chev { flex: 0 0 12px; text-align: center; font-size: 10px; color: var(--orca-muted-foreground, #aaa); }
-.trow .icon { flex: 0 0 18px; text-align: center; font-size: 12px; }
+.files-meta { display: flex; align-items: center; gap: 6px; color: var(--orca-muted-foreground, #aaa); font-size: 11px; }
+.files-meta:empty { display: none; }
+.list { flex: 1; overflow: auto; padding: 4px 0 12px; }
+
+/* Explorer rows */
+.trow { position: relative; display: flex; align-items: center; gap: 6px; width: calc(100% - 8px); height: 24px;
+  margin: 0 4px; border: 0; border-radius: 5px; background: none; text-align: left; padding: 0 8px 0 6px;
+  cursor: pointer; white-space: nowrap; font-size: 13px; color: var(--orca-foreground, #e6e6e6); }
+.trow:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 7%, transparent); }
+.trow:focus-visible { outline: 1px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
+.trow.current { background: color-mix(in srgb, var(--orca-primary, #0e639c) 28%, transparent); }
+.trow.current::before { content: ''; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px; border-radius: 2px;
+  background: var(--orca-primary, #3b82f6); }
+.trow .chev { flex: 0 0 14px; display: grid; place-items: center; color: var(--orca-muted-foreground, #999);
+  transition: transform .12s ease; }
+.trow[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.trow .kind { flex: 0 0 18px; }
+.kind { display: inline-grid; place-items: center; width: 18px; height: 18px; overflow: visible; }
 .trow .tname { overflow: hidden; text-overflow: ellipsis; }
-.trow .tinfo { margin-left: auto; padding-left: 8px; font-size: 11px; color: var(--orca-muted-foreground, #aaa); }
-.trow:focus-visible .tinfo, .trow.current .tinfo, .trow:focus-visible .chev, .trow.current .chev { color: inherit; opacity: .8; }
-.tree-head { display: flex; align-items: center; }
-.trow.binary .tname { opacity: .55; }
-.trow .tag { flex: 0 0 auto; padding: 0 5px; border-radius: 3px; font-size: 10px; line-height: 14px;
-  border: 1px solid var(--orca-border, #555); color: var(--orca-muted-foreground, #aaa); }
-.trow.note { cursor: default; font-size: 11px; color: var(--orca-muted-foreground, #aaa); }
+.trow.dir .tname { font-weight: 500; }
+.trow .tinfo { margin-left: auto; padding-left: 10px; font-size: 11px; font-variant-numeric: tabular-nums;
+  color: var(--orca-muted-foreground, #888); opacity: 0; transition: opacity .1s; }
+.trow:hover .tinfo, .trow:focus-visible .tinfo, .trow.current .tinfo, .trow.dir .tinfo { opacity: 1; }
+.trow.binary .tname { opacity: .5; }
+.trow .tag { flex: 0 0 auto; padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 15px;
+  background: color-mix(in srgb, var(--orca-muted-foreground, #999) 16%, transparent); color: var(--orca-muted-foreground, #aaa); }
+.trow.note { cursor: default; font-size: 11px; font-style: italic; color: var(--orca-muted-foreground, #999); }
 .trow.note:hover { background: none; }
-.collapse-all { margin-left: auto; height: 18px; padding: 0 4px; border: 0; background: none; cursor: pointer;
-  color: var(--orca-muted-foreground, #aaa); }
+/* Indent guides: one faint line per level, like Orca's explorer. */
+.guides { position: absolute; left: 0; top: 0; bottom: 0; pointer-events: none; }
+.guides i { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--orca-foreground, #fff) 9%, transparent); }
+
+/* Git decorations, VS Code's colors: the name takes the color, a letter (file) or dot (folder) sits right */
+.trow.git-M .tname { color: #e2c08d; } .trow.git-A .tname, .trow.git-R .tname { color: #81b88b; }
+.trow.git-U .tname { color: #73c991; } .trow.git-D .tname { color: #e06c5f; } .trow.git-C .tname { color: #e4676b; }
+.trow.git-I .tname { color: var(--orca-muted-foreground, #8c8c8c); opacity: .6; }
+.trow .gbadge { flex: 0 0 14px; text-align: center; font: 600 11px/1 var(--orca-font-mono, ui-monospace, monospace); }
+.trow.dir .gbadge { font-size: 16px; line-height: 10px; }
+.trow.git-M .gbadge { color: #e2c08d; } .trow.git-A .gbadge, .trow.git-R .gbadge { color: #81b88b; }
+.trow.git-U .gbadge { color: #73c991; } .trow.git-D .gbadge { color: #e06c5f; } .trow.git-C .gbadge { color: #e4676b; }
+/* A faint wash on changed files, so they stand out in a long list */
+.trow.file.git-M { background: color-mix(in srgb, #e2c08d 8%, transparent); }
+.trow.file.git-U, .trow.file.git-A, .trow.file.git-R { background: color-mix(in srgb, #73c991 8%, transparent); }
+.trow.file.git-D, .trow.file.git-C { background: color-mix(in srgb, #e4676b 9%, transparent); }
+html.light .trow.git-M .tname, html.light .trow.git-M .gbadge { color: #895503; }
+html.light .trow.git-A .tname, html.light .trow.git-A .gbadge, html.light .trow.git-R .tname, html.light .trow.git-R .gbadge,
+html.light .trow.git-U .tname, html.light .trow.git-U .gbadge { color: #2f7d32; }
+html.light .trow.git-D .tname, html.light .trow.git-D .gbadge, html.light .trow.git-C .tname, html.light .trow.git-C .gbadge { color: #b42318; }
+.section .gitinfo { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; text-transform: none;
+  letter-spacing: 0; font-weight: 500; color: var(--orca-muted-foreground, #999); }
+.section .gitinfo .count { color: #e2c08d; }
+html.light .section .gitinfo .count { color: #895503; }
+
+/* A row just created or renamed from the menu: a short pulse so the eye finds it */
+@keyframes lev-made { from { background: color-mix(in srgb, var(--orca-primary, #3b82f6) 45%, transparent); } to { background: transparent; } }
+.trow.just-made { animation: lev-made 1.6s ease-out; }
+.lev-toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 6px;
+  max-width: calc(100vw - 32px); padding: 6px 12px; border-radius: 8px; font-size: 12px; pointer-events: none;
+  background: var(--orca-popover, #252526); color: var(--orca-popover-foreground, #e6e6e6);
+  border: 1px solid var(--orca-border, #444); box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lev-toast[hidden] { display: none; }
+.lev-toast.error { border-color: color-mix(in srgb, #dc2626 60%, transparent); }
+.lev-toast .ico { flex: 0 0 auto; }
+
+/* Material Icon Theme icons are full-color images */
+.micon { display: block; width: 16px; height: 16px; }
+
+/* Section headers */
+.section { display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; font-size: 11px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: .06em; color: var(--orca-muted-foreground, #999); }
+.section .ico { opacity: .8; }
+.section .end { margin-left: auto; display: flex; gap: 2px; }
+
+/* Recent files (single line, like tree rows) */
+.item { display: flex; align-items: center; gap: 6px; width: calc(100% - 8px); height: 26px; margin: 0 4px; border: 0;
+  border-radius: 5px; background: none; text-align: left; padding: 0 8px; cursor: pointer; font-size: 13px;
+  color: var(--orca-foreground, #e6e6e6); }
+.item:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 7%, transparent); }
+.item:focus-visible { outline: 1px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
+.item .name { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .dir { flex: 1 1 0; min-width: 0; font-size: 11px; color: var(--orca-muted-foreground, #888); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .item .other { color: var(--orca-primary, #4fc1ff); }
-.files-head input { width: auto; flex: 1; min-width: 0; }
-.files-meta { color: var(--orca-muted-foreground, #aaa); font-size: 11px; }
-.list { flex: 1; overflow: auto; padding: 4px 0; }
-.item { display: block; width: 100%; height: auto; border: 0; border-radius: 0; background: none;
-  text-align: left; padding: 4px 10px; cursor: pointer; }
-.item:hover, .item:focus-visible { background: var(--orca-accent, #094771); color: var(--orca-accent-foreground, #fff); outline: none; }
-.item .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item .dir { display: block; font-size: 11px; color: var(--orca-muted-foreground, #aaa); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.item:hover .dir { color: inherit; opacity: .8; }
+
+/* Chips */
 .recent { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .recent[hidden] { display: none; }
-.recent .label { font-size: 11px; color: var(--orca-muted-foreground, #aaa); margin-right: 2px; }
-.chip { display: inline-flex; align-items: center; max-width: 100%; height: 22px; padding: 0 2px 0 8px; gap: 2px;
-  border: 1px solid var(--orca-border, #444); border-radius: 11px; background: none; font-size: 12px; cursor: pointer; }
-.chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chip:hover, .chip:focus-visible { background: var(--orca-accent, #094771); color: var(--orca-accent-foreground, #fff); outline: none; }
-.chip .x { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 9px; background: none; color: inherit; opacity: .7; }
-.chip .x:hover { opacity: 1; background: rgba(127, 127, 127, .3); }
+.recent .label { display: inline-flex; color: var(--orca-muted-foreground, #999); margin-right: 2px; }
+.chip { display: inline-flex; align-items: center; max-width: 100%; height: 22px; padding: 0 2px 0 8px; gap: 4px;
+  border: 1px solid var(--orca-border, #444); border-radius: 999px; font-size: 12px; cursor: pointer;
+  background: color-mix(in srgb, var(--orca-foreground, #fff) 4%, transparent); transition: background .1s, border-color .1s; }
+.chip > .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.chip > .ico { flex: 0 0 auto; color: var(--orca-muted-foreground, #999); }
+.chip:hover, .chip:focus-visible { border-color: var(--orca-primary, #3b82f6); outline: none;
+  background: color-mix(in srgb, var(--orca-primary, #3b82f6) 14%, transparent); }
+.chip .x { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 999px;
+  background: none; color: inherit; opacity: .55; }
+.chip .x:hover { opacity: 1; background: color-mix(in srgb, var(--orca-foreground, #fff) 14%, transparent); }
 .clear-recent { height: 22px; padding: 0 6px; border: 0; background: none; font-size: 11px; cursor: pointer;
-  color: var(--orca-muted-foreground, #aaa); text-decoration: underline; }
-.section { padding: 6px 10px 2px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
-  color: var(--orca-muted-foreground, #aaa); }
-.msg { padding: 16px 10px; color: var(--orca-muted-foreground, #aaa); }
+  color: var(--orca-muted-foreground, #999); }
+.clear-recent:hover { color: var(--orca-foreground, #e6e6e6); text-decoration: underline; }
+
+.msg { display: flex; align-items: center; gap: 8px; padding: 16px 14px; color: var(--orca-muted-foreground, #999); }
+
+/* File view header */
 .viewer { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.viewer-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+.viewer-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px;
   border-bottom: 1px solid var(--orca-border, #333); background: var(--orca-card, #252526); }
-.viewer-head .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  direction: rtl; text-align: left; color: var(--orca-muted-foreground, #aaa); }
+.viewer-head .crumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.viewer-head .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  direction: rtl; text-align: left; color: var(--orca-muted-foreground, #aaa); font-size: 12px; }
+.viewer-head .path b { color: var(--orca-foreground, #e6e6e6); font-weight: 600; }
 .viewer-body { flex: 1; min-height: 0; }
 `
 document.head.append(style)
@@ -88,6 +162,17 @@ const h = <K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
+/** A square button with only an icon; the title says what it does. */
+const iconButton = (name: IconName, title: string, className = ''): HTMLButtonElement => {
+  const b = h('button', { type: 'button', className: `icon-btn${className ? ` ${className}` : ''}`, title })
+  b.setAttribute('aria-label', title)
+  b.append(icon(name, 15))
+  return b
+}
+/** An input with an icon drawn inside it on the left. */
+const withIcon = (name: IconName, input: HTMLInputElement): HTMLElement =>
+  h('label', { className: 'field' }, icon(name, 14, 'lead'), input)
+
 const pathInput = h('input', {
   type: 'text',
   className: 'path-input',
@@ -95,36 +180,37 @@ const pathInput = h('input', {
   title: 'Type or paste a local folder or file path (quotes and file:// links are fine) and press Enter',
   spellcheck: false
 })
-const browseBtn = h('button', { type: 'button', title: 'Choose a folder… (opens the system folder dialog)', textContent: '📂' })
-const wsBtn = h('button', { type: 'button', title: 'Follow the workspace focused in Orca', textContent: '⌂' })
-const refreshBtn = h('button', { type: 'button', title: 'Scan the folder again', textContent: '↻' })
+const browseBtn = iconButton('folder-search', 'Choose a folder… (opens the system folder dialog)')
+const wsBtn = iconButton('house', 'Follow the workspace focused in Orca')
+const refreshBtn = iconButton('refresh-cw', 'Scan the folder again')
 const source = h('div', { className: 'ws-source' })
 const folderBox = h('div', { className: 'recent', hidden: true })
-const filter = h('input', { type: 'search', placeholder: 'Filter files (name or folder)…', spellcheck: false })
+const filter = h('input', { type: 'search', placeholder: 'Filter files by name or folder…', spellcheck: false })
 const meta = h('div', { className: 'files-meta' })
 const recentBox = h('div', { className: 'recent', hidden: true })
 const list = h('div', { className: 'list' })
-const backBtn = h('button', { type: 'button', title: 'Back to the file list (Alt+←)', textContent: '← Files' })
+const backBtn = h('button', { type: 'button', className: 'ghost-btn', title: 'Back to the file list (Alt+←)' }, icon('arrow-left', 15), 'Files')
 const pathLabel = h('span', { className: 'path' })
-const reloadBtn = h('button', { type: 'button', title: 'Read the file from disk again', textContent: '↻' })
+const pathIcon = h('span', { className: 'kind' })
+const reloadBtn = iconButton('refresh-cw', 'Read the file from disk again')
 // Path box: folders and files of the folder being typed. A folder goes one level deeper, a file opens.
 const pathSuggest = attachSuggest(
   pathInput,
   async (value) => {
     if (!value.trim()) {
-      return recent.current.folders.map((p) => ({ label: p, icon: '🕘', value: p, detail: 'recent' }))
+      return recent.current.folders.map((p) => ({ label: p, icon: 'history' as const, value: p, detail: 'recent' }))
     }
     const { dir, entries } = await orca.plugin.request('lev.complete', { path: value })
     const sep = dir.includes('\\') || !dir.includes('/') ? '\\' : '/'
     return entries.map((e) => ({
       label: e.name,
-      icon: e.kind === 'dir' ? '📁' : '📄',
+      glyph: () => kindIcon(e.name, e.kind === 'dir'),
       value: e.kind === 'dir' ? `${dir}${e.name}${sep}` : `${dir}${e.name}`
     }))
   },
   (item: Suggestion) => {
     pathInput.value = item.value
-    if (/[\\/]$/.test(item.value) && item.icon !== '🕘') {
+    if (/[\\/]$/.test(item.value) && item.icon !== 'history') {
       pathInput.focus()
       pathSuggest.refresh()
     } else void openFolder(item.value)
@@ -152,7 +238,7 @@ function matchingFolders(value: string): Suggestion[] {
   return out.slice(0, 30).map(({ dir, n }) => ({
     label: dir.slice(dir.lastIndexOf('/') + 1),
     detail: `${dir} · ${n.toLocaleString()} files`,
-    icon: '📁',
+    glyph: () => kindIcon(dir.slice(dir.lastIndexOf('/') + 1), true),
     value: `${dir}/`
   }))
 }
@@ -167,13 +253,22 @@ attachSuggest(filter, async (value) => matchingFolders(value), (item) => {
 const filesView = h(
   'div',
   { className: 'files' },
-  h('div', { className: 'files-head' }, h('div', { className: 'row1' }, pathInput, browseBtn, wsBtn, refreshBtn), source, folderBox, filter, recentBox, meta),
+  h(
+    'div',
+    { className: 'files-head' },
+    h('div', { className: 'row1' }, withIcon('folder', pathInput), browseBtn, wsBtn, refreshBtn),
+    source,
+    folderBox,
+    withIcon('search', filter),
+    recentBox,
+    meta
+  ),
   list
 )
 const viewerView = h(
   'div',
   { className: 'viewer', hidden: true },
-  h('div', { className: 'viewer-head' }, backBtn, pathLabel, reloadBtn),
+  h('div', { className: 'viewer-head' }, backBtn, h('div', { className: 'crumb' }, pathIcon, pathLabel), reloadBtn),
   h('div', { className: 'viewer-body' }, viewerRoot)
 )
 document.body.append(h('div', { className: 'pane' }, filesView, viewerView))
@@ -200,7 +295,8 @@ const errorText = (err: unknown): string =>
   err instanceof Error ? err.message : typeof err === 'object' && err && 'message' in err ? String(err.message) : String(err)
 
 function message(text: string): void {
-  list.replaceChildren(h('div', { className: 'msg', textContent: text }))
+  const busy = /…$/.test(text)
+  list.replaceChildren(h('div', { className: 'msg' }, icon(busy ? 'clock' : 'info', 14), text))
 }
 
 function renderList(): void {
@@ -240,13 +336,13 @@ function renderList(): void {
     const sizes = new Map(files.map((f) => [f.path, f.size]))
     const recentFiles = recent.current.files.filter((f) => !samePath(f.root, rootPath) || sizes.has(f.path) || scanning)
     if (recentFiles.length > 0) {
-      items.push(h('div', { className: 'section', textContent: 'Recent files' }))
+      items.push(h('div', { className: 'section' }, icon('history', 13), 'Recent files'))
       for (const f of recentFiles) {
         items.push(samePath(f.root, rootPath) ? fileItem(f.path, sizes.get(f.path) ?? 0, true) : otherFileItem(f.root, f.path))
       }
     }
   }
-  const collapse = h('button', { type: 'button', className: 'collapse-all', title: 'Collapse all folders', textContent: '⊟' })
+  const collapse = iconButton('list-collapse', 'Collapse all folders', 'small')
   collapse.addEventListener('click', () => {
     openDirs().clear()
     renderList()
@@ -255,8 +351,10 @@ function renderList(): void {
     h(
       'div',
       { className: 'section tree-head', title: rootPath },
-      h('span', { textContent: lastSegment(rootPath) || 'Files' }),
-      terms.length === 0 ? collapse : ''
+      icon(terms.length ? 'search' : 'folder-tree', 13),
+      h('span', { textContent: terms.length ? 'Matches' : lastSegment(rootPath) || 'Files' }),
+      gitInfo(),
+      terms.length === 0 ? h('span', { className: 'end' }, collapse) : ''
     )
   )
   for (const row of rows) items.push(treeRow(row))
@@ -264,11 +362,68 @@ function renderList(): void {
   const scroll = list.scrollTop
   list.replaceChildren(...items)
   list.scrollTop = scroll
+  if (revealMade && justMade) {
+    const made = list.querySelector<HTMLElement>(`.trow[data-path="${CSS.escape(justMade)}"]`)
+    if (made) {
+      revealMade = false
+      made.scrollIntoView({ block: 'nearest' })
+      made.focus()
+    }
+  }
   if (revealPending && list.querySelector('.trow.current')) {
     revealPending = false
     list.querySelector('.trow.current')?.scrollIntoView({ block: 'center' })
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Git: color changed files and the folders holding them, like Orca's and VS Code's explorers
+// ---------------------------------------------------------------------------------------------
+let git: GitDecor | null = null
+let gitBranch: string | null = null
+let gitTruncated = false
+let gitBusy = false
+/** Re-read the status this often while the panel is visible (git status is cheap). */
+const GIT_POLL_MS = 10_000
+
+async function loadGit(): Promise<void> {
+  if (!rootId || gitBusy) return
+  const id = rootId
+  gitBusy = true
+  try {
+    const status = await orca.plugin.request('lev.git', { rootId: id }, { timeoutMs: 30_000 })
+    if (id !== rootId) return
+    const next = status.repo ? new GitDecor(status.entries) : null
+    const changed = JSON.stringify(status.entries) + status.branch !== gitKey
+    gitKey = JSON.stringify(status.entries) + status.branch
+    git = next
+    gitBranch = status.branch
+    gitTruncated = status.truncated
+    if (changed && !filesView.hidden) renderList()
+  } catch {
+    // No git info is not an error for a file viewer: the tree simply stays uncolored.
+  } finally {
+    gitBusy = false
+  }
+}
+let gitKey = ''
+
+function gitInfo(): HTMLElement | string {
+  if (!git || filter.value.trim()) return ''
+  const n = git.changes
+  return h(
+    'span',
+    { className: 'gitinfo', title: `Git branch ${gitBranch ?? '?'} · ${n} changed path${n === 1 ? '' : 's'}${gitTruncated ? ' (list cut at 20,000)' : ''}` },
+    icon('git-branch', 12),
+    gitBranch ?? '',
+    n > 0 ? h('span', { className: 'count', textContent: `· ${n.toLocaleString()}${gitTruncated ? '+' : ''} changed` }) : ''
+  )
+}
+
+setInterval(() => {
+  if (document.visibilityState === 'visible' && !filesView.hidden) void loadGit()
+}, GIT_POLL_MS)
+window.addEventListener('focus', () => void loadGit())
 
 const MAX_ROWS = 20000
 let tree: { files: typeof files; root: Folder; counts: Map<string, number> } | null = null
@@ -375,47 +530,62 @@ function lazyRows(): { rows: Row[]; more: number } | null {
   return { rows, more }
 }
 
-/** Extensions with no text in them: listed, but they cannot be shown as text or converted. */
-const BINARY_EXTS = new Set(
-  (
-    'png jpg jpeg gif bmp ico webp tif tiff psd ai heic avif svgz ' +
-    'exe dll ocx sys so dylib bin obj o a lib pdb class jar war ear pyc pyo wasm ' +
-    'zip 7z rar gz tgz bz2 xz zst cab iso dmg msi ' +
-    'pdf doc docx xls xlsx ppt pptx odt ods odp mdb accdb sqlite db frx ctx dsx log1 ' +
-    'mp3 wav ogg flac m4a mp4 mov avi mkv webm wmv ttf otf woff woff2 eot'
-  ).split(' ')
-)
-const isBinaryName = (name: string): boolean => {
-  const dot = name.lastIndexOf('.')
-  return dot > 0 && BINARY_EXTS.has(name.slice(dot + 1).toLowerCase())
+/** The Material Icon Theme icon of a file or folder (folders have an open variant). */
+function kindIcon(name: string, isDir = false, open = false): HTMLElement {
+  const span = h('span', { className: 'kind' })
+  span.append(isDir ? folderImg(name, open) : fileImg(name))
+  return span
+}
+
+/** Faint vertical lines, one per indent level. */
+function guides(depth: number): HTMLElement {
+  const g = h('span', { className: 'guides' })
+  for (let i = 0; i < depth; i++) {
+    const line = h('i')
+    line.style.left = `${13 + i * 14}px`
+    g.append(line)
+  }
+  return g
 }
 
 /** One explorer row: a folder toggles open, a file opens in the viewer. */
 function treeRow(row: Row): HTMLElement {
   if (row.kind === 'note') {
-    const note = h('div', { className: 'trow note', textContent: row.name })
-    note.style.paddingLeft = `${26 + row.depth * 14}px`
+    const note = h('div', { className: 'trow note' }, guides(row.depth), row.name)
+    note.style.paddingLeft = `${28 + row.depth * 14}px`
     return note
   }
   const isDir = row.kind === 'dir'
   const binary = !isDir && isBinaryName(row.name)
   const countText = isDir ? (row.count >= 0 ? row.count.toLocaleString() : '') : formatSize(row.size)
+  const g = git?.of(row.path, isDir) ?? null
   const node = h(
     'button',
     {
       type: 'button',
-      className: `trow ${isDir ? 'dir' : 'file'}${binary ? ' binary' : ''}${!isDir && row.path === openPath ? ' current' : ''}`,
-      title: isDir
-        ? `${row.path}${row.count >= 0 ? ` · ${row.count.toLocaleString()} files` : ''}`
-        : `${row.path} · ${formatSize(row.size)}${binary ? ' · binary file: cannot be shown as text or converted' : ''}`
+      className: `trow ${isDir ? 'dir' : 'file'}${binary ? ' binary' : ''}${!isDir && row.path === openPath ? ' current' : ''}${g ? ` git-${g}` : ''}`,
+      title:
+        (isDir
+          ? `${row.path}${row.count >= 0 ? ` · ${row.count.toLocaleString()} files` : ''}`
+          : `${row.path} · ${formatSize(row.size)}${binary ? ' · binary file: cannot be shown as text or converted' : ''}`) +
+        (g ? ` · git: ${isDir && g !== 'I' && g !== 'U' ? `contains ${GIT_LABEL[g].toLowerCase()} files` : GIT_LABEL[g]}` : '')
     },
-    h('span', { className: 'chev', textContent: isDir ? (row.open ? '▾' : '▸') : '' }),
-    h('span', { className: 'icon', textContent: isDir ? (row.open ? '📂' : '📁') : fileIcon(row.name) }),
+    guides(row.depth),
+    isDir ? h('span', { className: 'chev' }, icon('chevron-right', 14)) : h('span', { className: 'chev' }),
+    kindIcon(row.name, isDir, isDir && row.open),
     h('span', { className: 'tname', textContent: row.name }),
     binary ? h('span', { className: 'tag', textContent: 'binary' }) : '',
-    h('span', { className: 'tinfo', textContent: countText })
+    h('span', { className: 'tinfo', textContent: countText }),
+    g && g !== 'I' ? h('span', { className: 'gbadge', textContent: isDir ? '•' : g }) : ''
   )
   node.style.paddingLeft = `${6 + row.depth * 14}px`
+  if (row.path === justMade) node.classList.add('just-made')
+  node.addEventListener('contextmenu', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    node.focus()
+    openRowMenu(row.path, isDir, e.clientX, e.clientY, node)
+  })
   node.dataset.path = row.path
   node.dataset.kind = row.kind
   if (isDir) node.setAttribute('aria-expanded', String(row.open))
@@ -438,18 +608,6 @@ function toggleDir(path: string, open: boolean): void {
   ;(list.querySelector(`.trow[data-path="${CSS.escape(path)}"]`) as HTMLElement | null)?.focus()
 }
 
-/** A small marker per file kind, as the explorer shows. */
-function fileIcon(name: string): string {
-  const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
-  if (['frm', 'bas', 'cls', 'ctl', 'vbp'].includes(ext)) return '🅥'
-  if (['md', 'txt', 'log'].includes(ext)) return '📝'
-  if (['csv', 'tsv', 'xls', 'xlsx'].includes(ext)) return '📊'
-  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext)) return '🖼'
-  if (['sql', 'db'].includes(ext)) return '🗄'
-  if (['json', 'yaml', 'yml', 'xml', 'ini', 'toml', 'env'].includes(ext)) return '⚙'
-  return '📄'
-}
-
 // Explorer keys on the tree: ↑/↓ move, → opens a folder, ← closes it or goes to its parent.
 list.addEventListener('keydown', (e) => {
   const row = (e.target as HTMLElement).closest('.trow') as HTMLElement | null
@@ -464,6 +622,16 @@ list.addEventListener('keydown', (e) => {
     e.preventDefault()
     if (row.getAttribute('aria-expanded') === 'true') rows[i + 1]?.focus()
     else toggleDir(path, true)
+  } else if (e.key === 'F2') {
+    e.preventDefault()
+    renameEntry(path, row.dataset.kind === 'dir')
+  } else if (e.key === 'Delete') {
+    e.preventDefault()
+    deleteEntry(path, row.dataset.kind === 'dir')
+  } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+    e.preventDefault()
+    const r = row.getBoundingClientRect()
+    openRowMenu(path, row.dataset.kind === 'dir', r.left + 32, r.bottom, row)
   } else if (e.key === 'ArrowLeft') {
     e.preventDefault()
     if (row.dataset.kind === 'dir' && row.getAttribute('aria-expanded') === 'true') toggleDir(path, false)
@@ -474,13 +642,255 @@ list.addEventListener('keydown', (e) => {
   }
 })
 
+// ---------------------------------------------------------------------------------------------
+// Right-click menu on the tree: new, rename, duplicate, delete (Recycle Bin), copy paths, reveal
+// ---------------------------------------------------------------------------------------------
+type FsOp = 'newFile' | 'newFolder' | 'rename' | 'duplicate' | 'delete' | 'reveal'
+/** The row created or renamed last: it pulses once and is scrolled into view. */
+let justMade: string | null = null
+const IS_MAC = /mac/i.test(navigator.platform)
+const REVEAL_LABEL = IS_MAC ? 'Reveal in Finder' : /win/i.test(navigator.platform) ? 'Reveal in File Explorer' : 'Open containing folder'
+
+const parentOf = (rel: string): string => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '')
+const nameOfPath = (rel: string): string => rel.slice(rel.lastIndexOf('/') + 1)
+const under = (path: string, rel: string): boolean => path === rel || path.startsWith(`${rel}/`)
+const moved = (path: string, from: string, to: string): string => (path === from ? to : `${to}${path.slice(from.length)}`)
+
+/** The absolute path of a root-relative path, with the root's own separator. */
+function absPath(rel: string): string {
+  const sepChar = rootPath.includes('\\') || !rootPath.includes('/') ? '\\' : '/'
+  const base = rootPath.replace(/[\\/]+$/, '')
+  return rel ? `${base}${sepChar}${rel.split('/').join(sepChar)}` : base
+}
+
+/** Names already in a folder (lower-case), from the tree's last read of it. */
+function takenIn(dir: string): Set<string> {
+  const listing = dirs.get(dir)
+  return new Set(listing && typeof listing === 'object' && 'entries' in listing ? listing.entries.map((e) => e.name.toLowerCase()) : [])
+}
+
+const toast = h('div', { className: 'lev-toast', hidden: true, role: 'status' })
+document.body.append(toast)
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+function notify(text: string, error = false): void {
+  toast.replaceChildren(icon(error ? 'triangle-alert' : 'check', 13), text)
+  toast.classList.toggle('error', error)
+  toast.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toast.hidden = true), error ? 4000 : 1800)
+}
+
+async function copyLabelled(text: string, what: string): Promise<void> {
+  try {
+    await copyText(text)
+    notify(`Copied ${what}: ${text}`)
+  } catch (err) {
+    notify(`Could not copy: ${errorText(err)}`, true)
+  }
+}
+
+async function runFs(op: FsOp, path: string, name?: string): Promise<string | null> {
+  if (!rootId) throw new Error('No folder is open.')
+  const { path: result } = await orca.plugin.request('lev.fs', { rootId, op, path, name })
+  return result
+}
+
+/** Reads a folder again in place (the old listing stays on screen until the new one arrives). */
+function reloadDir(path: string): void {
+  if (!rootId) return
+  const id = rootId
+  const mine = dirs
+  orca.plugin
+    .request('lev.dir', { rootId: id, path })
+    .then((listing) => mine.set(path, listing))
+    .catch(() => mine.delete(path))
+    .finally(() => {
+      if (mine === dirs && id === rootId && !filesView.hidden) renderList()
+    })
+}
+
+/** Keeps the tree, the search index, open folders and the open file in step after a change. */
+function afterChange(op: FsOp, from: string, to: string | null): void {
+  const set = openDirs()
+  if (op === 'delete' || op === 'rename') {
+    for (const key of [...dirs.keys()]) if (key !== '' && under(key, from)) dirs.delete(key)
+    for (const key of [...set]) {
+      if (!under(key, from)) continue
+      set.delete(key)
+      if (op === 'rename' && to) set.add(moved(key, from, to))
+    }
+    if (op === 'delete') files = files.filter((f) => !under(f.path, from))
+    else if (to) files = files.map((f) => (under(f.path, from) ? { ...f, path: moved(f.path, from, to) } : f))
+    if (openPath && under(openPath, from)) openPath = op === 'rename' && to ? moved(openPath, from, to) : null
+  } else if (to && op === 'newFile') files = [...files, { path: to, size: 0 }]
+  else if (to && op === 'duplicate') {
+    const copies = files.filter((f) => under(f.path, from)).map((f) => ({ ...f, path: moved(f.path, from, to) }))
+    files = [...files, ...copies]
+  }
+  if (to) {
+    // Show the new entry: open the folders above it.
+    for (const dir of ancestors(to)) set.add(dir)
+    justMade = to
+    revealMade = true
+    setTimeout(() => {
+      if (justMade === to) justMade = null
+    }, 1700)
+  }
+  reloadDir(parentOf(from))
+  if (to && parentOf(to) !== parentOf(from)) reloadDir(parentOf(to))
+  void loadGit()
+  renderList()
+}
+let revealMade = false
+
+function createIn(dir: string, kind: 'newFile' | 'newFolder'): void {
+  const taken = takenIn(dir)
+  const what = kind === 'newFile' ? 'file' : 'folder'
+  void openSmallDialog({
+    title: `New ${what}`,
+    mark: kind === 'newFile' ? 'file-plus' : 'folder-plus',
+    where: `In ${dir ? absPath(dir) : `${absPath('')} (root)`}`,
+    input: { value: '', check: (v) => (v.trim() ? nameProblem(v, taken) : 'Type a name.') },
+    ok: `Create ${what}`,
+    run: async (name) => {
+      try {
+        const made = await runFs(kind, dir, name)
+        afterChange(kind, dir ? `${dir}/${name}` : name, made)
+        notify(`Created ${made}`)
+        return null
+      } catch (err) {
+        return errorText(err)
+      }
+    }
+  })
+}
+
+function renameEntry(path: string, isDir: boolean): void {
+  const name = nameOfPath(path)
+  const taken = takenIn(parentOf(path))
+  void openSmallDialog({
+    title: `Rename ${isDir ? 'folder' : 'file'}`,
+    mark: 'pencil',
+    where: absPath(path),
+    input: { value: name, select: stemRange(name, isDir), check: (v) => nameProblem(v, taken, name) },
+    ok: 'Rename',
+    run: async (next) => {
+      if (next === name) return null
+      try {
+        const made = await runFs('rename', path, next)
+        afterChange('rename', path, made)
+        notify(`Renamed to ${next}`)
+        return null
+      } catch (err) {
+        return errorText(err)
+      }
+    }
+  })
+}
+
+function deleteEntry(path: string, isDir: boolean): void {
+  const name = nameOfPath(path)
+  const count = isDir ? (scannedTree().counts.get(path) ?? -1) : 0
+  const inside = isDir ? (count > 0 ? ` and the ${count.toLocaleString()} files in it` : ' and everything in it') : ''
+  void openSmallDialog({
+    title: `Delete ${isDir ? 'folder' : 'file'}?`,
+    mark: 'trash-2',
+    danger: true,
+    where: absPath(path),
+    text: `"${name}"${inside} will be moved to the Recycle Bin. You can restore it from there.`,
+    ok: 'Move to Recycle Bin',
+    run: async () => {
+      try {
+        await runFs('delete', path)
+        afterChange('delete', path, null)
+        notify(`Moved ${name} to the Recycle Bin`)
+        return null
+      } catch (err) {
+        return errorText(err)
+      }
+    }
+  })
+}
+
+async function duplicateEntry(path: string): Promise<void> {
+  try {
+    const made = await runFs('duplicate', path)
+    afterChange('duplicate', path, made)
+    notify(`Duplicated as ${made ? nameOfPath(made) : ''}`)
+  } catch (err) {
+    notify(errorText(err), true)
+  }
+}
+
+async function reveal(path: string): Promise<void> {
+  try {
+    await runFs('reveal', path)
+  } catch (err) {
+    notify(errorText(err), true)
+  }
+}
+
+function copyItems(path: string): MenuItem[] {
+  return [
+    { label: 'Copy name', icon: 'text-select', run: () => void copyLabelled(path ? nameOfPath(path) : lastSegment(rootPath), 'name') },
+    { label: 'Copy path', icon: 'copy', kbd: 'Shift+Alt+C', run: () => void copyLabelled(absPath(path), 'path') },
+    { label: 'Copy relative path', icon: 'link', run: () => void copyLabelled(path || '.', 'relative path') },
+    { label: REVEAL_LABEL, icon: 'folder-open', run: () => void reveal(path) }
+  ]
+}
+
+function openRowMenu(path: string, isDir: boolean, x: number, y: number, from: HTMLElement): void {
+  const dir = isDir ? path : parentOf(path)
+  const items: MenuItem[] = []
+  if (!isDir) items.push({ label: 'Open', icon: 'file-text', kbd: 'Enter', run: () => void openFile(path) }, 'sep')
+  items.push(
+    { label: 'New file…', icon: 'file-plus', run: () => createIn(dir, 'newFile') },
+    { label: 'New folder…', icon: 'folder-plus', run: () => createIn(dir, 'newFolder') },
+    'sep',
+    ...copyItems(path),
+    'sep',
+    { label: 'Rename…', icon: 'pencil', kbd: 'F2', run: () => renameEntry(path, isDir) },
+    { label: 'Duplicate', icon: 'copy-plus', run: () => void duplicateEntry(path) },
+    { label: 'Delete', icon: 'trash-2', kbd: 'Del', danger: true, run: () => deleteEntry(path, isDir) }
+  )
+  showTreeMenu(x, y, path, items, from)
+}
+
+function openRootMenu(x: number, y: number): void {
+  if (!rootId || filter.value.trim()) return
+  showTreeMenu(x, y, rootPath, [
+    { label: 'New file…', icon: 'file-plus', run: () => createIn('', 'newFile') },
+    { label: 'New folder…', icon: 'folder-plus', run: () => createIn('', 'newFolder') },
+    'sep',
+    ...copyItems(''),
+    'sep',
+    { label: 'Refresh', icon: 'refresh-cw', run: () => refreshBtn.click() },
+    { label: 'Collapse all folders', icon: 'list-collapse', run: () => { openDirs().clear(); renderList() } }
+  ], null)
+}
+
+list.addEventListener('contextmenu', (e) => {
+  if ((e.target as HTMLElement).closest('.trow')) return
+  e.preventDefault()
+  openRootMenu(e.clientX, e.clientY)
+})
+list.addEventListener('keydown', (e) => {
+  // Shift+Alt+C on a row copies its full path, as in VS Code.
+  const row = (e.target as HTMLElement).closest('.trow') as HTMLElement | null
+  if (row && e.shiftKey && e.altKey && e.key.toLowerCase() === 'c') {
+    e.preventDefault()
+    void copyLabelled(absPath(row.dataset.path ?? ''), 'path')
+  }
+})
+
 function fileItem(path: string, size: number, fromRecent: boolean): HTMLElement {
   const slash = path.lastIndexOf('/')
   const item = h(
     'button',
-    { type: 'button', className: 'item', title: `${path} · ${formatSize(size)}` },
+    { type: 'button', className: 'item', title: `${path}${size ? ` · ${formatSize(size)}` : ''}` },
+    kindIcon(path.slice(slash + 1)),
     h('span', { className: 'name', textContent: path.slice(slash + 1) }),
-    h('span', { className: 'dir', textContent: `${slash >= 0 ? path.slice(0, slash) : '.'} · ${formatSize(size)}` })
+    h('span', { className: 'dir', textContent: slash >= 0 ? path.slice(0, slash) : '' })
   )
   item.addEventListener('click', () => {
     if (!fromRecent) rememberTerm()
@@ -498,6 +908,7 @@ function otherFileItem(root: string, path: string): HTMLElement {
   const item = h(
     'button',
     { type: 'button', className: 'item', title: `${root} › ${path}` },
+    kindIcon(path.slice(slash + 1)),
     h('span', { className: 'name', textContent: path.slice(slash + 1) }),
     h(
       'span',
@@ -518,12 +929,12 @@ function rememberTerm(): void {
   }
 }
 
-function chip(text: string, title: string, onPick: () => void, onRemove: () => void): HTMLElement {
-  const remove = h('button', { type: 'button', className: 'x', title: 'Remove from history', textContent: '×' })
-  const node = h('span', { className: 'chip', title, tabIndex: 0 }, h('span', { textContent: text }), remove)
+function chip(text: string, title: string, onPick: () => void, onRemove: () => void, lead: IconName = 'history'): HTMLElement {
+  const remove = h('button', { type: 'button', className: 'x', title: 'Remove from history' }, icon('x', 12))
+  const node = h('span', { className: 'chip', title, tabIndex: 0 }, icon(lead, 12), h('span', { className: 'txt', textContent: text }), remove)
   node.setAttribute('role', 'button')
   node.addEventListener('click', (e) => {
-    if (e.target === remove) {
+    if (remove.contains(e.target as Node)) {
       e.stopPropagation()
       onRemove()
     } else onPick()
@@ -545,7 +956,7 @@ function renderRecent(): void {
     ...(folders.length === 0
       ? []
       : [
-          h('span', { className: 'label', textContent: 'Folders:' }),
+          h('span', { className: 'label', title: 'Recent folders' }, icon('folder-tree', 14)),
           ...folders.map((p) =>
             chip(
               lastSegment(p),
@@ -554,7 +965,8 @@ function renderRecent(): void {
               () => {
                 recent.removeFolder(p)
                 renderRecent()
-              }
+              },
+              'folder'
             )
           )
         ])
@@ -571,7 +983,7 @@ function renderRecent(): void {
     renderList()
   })
   recentBox.replaceChildren(
-    h('span', { className: 'label', textContent: 'Recent:' }),
+    h('span', { className: 'label', title: 'Recent searches' }, icon('clock', 14)),
     ...terms.map((t) =>
       chip(
         t,
@@ -593,8 +1005,13 @@ function renderRecent(): void {
   )
 }
 
+/** One status line under the path box, with its icon. */
+function setSourceText(text: string, name: IconName): void {
+  source.replaceChildren(icon(name, 12), h('span', { className: 'txt', textContent: text }))
+}
+
 function setSource(text: string, path: string, error = false): void {
-  source.textContent = text
+  source.replaceChildren(icon(follow ? 'house' : 'folder-open', 12), h('span', { className: 'txt', textContent: text }))
   source.dataset.text = text
   source.classList.toggle('error', error)
   pathInput.value = path
@@ -609,6 +1026,8 @@ function enterRoot(id: string | null, path: string): void {
   openPath = null
   files = []
   dirs = new Map()
+  git = null
+  gitKey = ''
   filter.value = ''
   if (!viewerView.hidden) backToList()
 }
@@ -654,7 +1073,7 @@ async function openFolder(input: string, file: string | null = null): Promise<vo
     else if (sameRoot) backToList()
   } catch (err) {
     pathInput.setAttribute('aria-invalid', 'true')
-    source.textContent = errorText(err)
+    setSourceText(errorText(err), 'triangle-alert')
     source.classList.add('error')
   }
 }
@@ -667,6 +1086,7 @@ async function loadFiles(): Promise<void> {
   dirs = new Map()
   scanning = true
   renderList()
+  void loadGit()
   try {
     // The list comes in pages (an answer is at most 1 MiB); the first call runs the scan.
     const all: typeof files = []
@@ -714,8 +1134,11 @@ async function openFile(path: string): Promise<void> {
   recent.addFile(rootPath, path)
   filesView.hidden = true
   viewerView.hidden = false
-  pathLabel.textContent = path
+  // Folder muted, file name bold; the label is right-to-left so a long path keeps the name visible.
+  const cut = path.lastIndexOf('/')
+  pathLabel.replaceChildren(cut >= 0 ? `${path.slice(0, cut + 1)}` : '', h('b', { textContent: path.slice(cut + 1) }))
   pathLabel.title = path
+  pathIcon.replaceChildren(kindIcon(path.slice(cut + 1)))
   showMessage('Reading…')
   try {
     let first = await orca.plugin.request('lev.read', { rootId: id, path, offset: 0 })
@@ -749,6 +1172,7 @@ function backToList(): void {
   filesView.hidden = false
   // Reveal the file that was open: its folders open, its row marked and scrolled into view.
   if (openPath) for (const dir of ancestors(openPath)) openDirs().add(dir)
+  void loadGit()
   revealPending = openPath !== null
   renderList()
   filter.focus()
@@ -760,7 +1184,7 @@ refreshBtn.addEventListener('click', () => {
 })
 browseBtn.addEventListener('click', async () => {
   browseBtn.disabled = true
-  source.textContent = 'Choose a folder in the dialog…'
+  setSourceText('Choose a folder in the dialog…', 'folder-search')
   source.classList.remove('error')
   try {
     // The dialog waits for the user, so the request may take minutes.
@@ -768,7 +1192,7 @@ browseBtn.addEventListener('click', async () => {
     if (path) await openFolder(path)
     else setSource(source.dataset.text ?? '', rootPath)
   } catch (err) {
-    source.textContent = errorText(err)
+    setSourceText(errorText(err), 'triangle-alert')
     source.classList.add('error')
   } finally {
     browseBtn.disabled = false
@@ -809,6 +1233,7 @@ document.addEventListener('keydown', (e) => {
 })
 
 setClipboardWriter(copyText)
+setIconLoader(async (names) => (await orca.plugin.request('lev.icons', { names })).svgs)
 
 // Right-click in the viewer -> "Ask AI…": the agent gets the file's full path with the code.
 onAsk((code) => {

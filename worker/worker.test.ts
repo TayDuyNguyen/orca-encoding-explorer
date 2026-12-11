@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { MATERIAL } from '../shared/material'
 import * as main from './main'
+import { MATERIAL_SVGS } from './material-svgs'
 
 // "日本語" in Shift-JIS, then CRLF.
 const SJIS = new Uint8Array([0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 0x0d, 0x0a])
@@ -383,4 +385,29 @@ test('folder dialog per platform; the start folder never goes into the script', 
   assert.equal(main.folderDialogCommand('darwin')?.command, 'osascript')
   assert.equal(main.folderDialogCommand('linux')?.command, 'zenity')
   assert.equal(main.folderDialogCommand('aix'), null)
+})
+
+test('material icons: every icon the tables name is bundled, folders with their open twin', () => {
+  const files = [MATERIAL.file, ...Object.values(MATERIAL.ext), ...Object.values(MATERIAL.names), ...Object.values(MATERIAL.light.ext), ...Object.values(MATERIAL.light.names), 'visualstudio']
+  for (const icon of files) assert.ok(MATERIAL_SVGS[icon], icon)
+  const folders = [MATERIAL.folder, MATERIAL.root, ...Object.values(MATERIAL.folders), ...Object.values(MATERIAL.light.folders)]
+  for (const icon of folders) {
+    assert.ok(MATERIAL_SVGS[icon], icon)
+    const open = icon.replace(/(_light)?$/, '-open$1')
+    assert.ok(MATERIAL_SVGS[open], open)
+  }
+})
+
+test('lev.icons returns only known icons, and never more than 300', () => {
+  const { svgs } = main.iconSvgs(['typescript', 'folder-src', 'no-such-icon', 42])
+  assert.deepEqual(Object.keys(svgs).sort(), ['folder-src', 'typescript'])
+  assert.ok(svgs.typescript.startsWith('<svg'))
+  assert.equal(Object.keys(main.iconSvgs(Object.keys(MATERIAL_SVGS)).svgs).length, 300)
+  assert.deepEqual(main.iconSvgs('typescript').svgs, {})
+})
+
+test('git status arguments: porcelain v1, NUL-separated, branch line, ignored and untracked folders as one', () => {
+  assert.deepEqual(main.GIT_STATUS_ARGS, [
+    'status', '--porcelain=v1', '-z', '-b', '--ignored=matching', '--untracked-files=normal', '--', '.'
+  ])
 })

@@ -4,7 +4,17 @@
  * highlighted is left to the box's own handler (open the typed path, open the first file).
  */
 
-export type Suggestion = { label: string; detail?: string; icon?: string; value: string }
+import { icon as iconSvg, type IconName } from '../shared/icons'
+
+export type Suggestion = {
+  label: string
+  detail?: string
+  icon?: IconName
+  /** A ready-made icon (such as a Seti file icon), used instead of `icon`. */
+  glyph?: () => Element
+  tone?: string
+  value: string
+}
 
 const style = document.createElement('style')
 style.textContent = `
@@ -13,7 +23,8 @@ style.textContent = `
   border: 1px solid var(--orca-border, #444); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
 .suggest[hidden] { display: none; }
 .suggest .opt { display: flex; gap: 6px; align-items: baseline; padding: 3px 10px; cursor: pointer; white-space: nowrap; }
-.suggest .opt .icon { flex: 0 0 auto; width: 16px; text-align: center; }
+.suggest .opt { align-items: center; height: 26px; border-radius: 5px; margin: 0 4px; }
+.suggest .opt .icon { flex: 0 0 auto; display: grid; place-items: center; width: 18px; }
 .suggest .opt .label { overflow: hidden; text-overflow: ellipsis; }
 .suggest .opt .detail { margin-left: auto; padding-left: 8px; font-size: 11px; color: var(--orca-muted-foreground, #aaa);
   overflow: hidden; text-overflow: ellipsis; direction: rtl; }
@@ -57,8 +68,9 @@ export function attachSuggest(
         opt.setAttribute('role', 'option')
         opt.title = item.value
         const icon = document.createElement('span')
-        icon.className = 'icon'
-        icon.textContent = item.icon ?? ''
+        icon.className = `icon${item.tone ? ` ${item.tone}` : ''}`
+        if (item.glyph) icon.append(item.glyph())
+        else if (item.icon) icon.append(iconSvg(item.icon, 15))
         const label = document.createElement('span')
         label.className = 'label'
         label.textContent = item.label

@@ -7,6 +7,7 @@ import '../shared/protocol'
 import type { AgentTarget } from '../shared/protocol'
 import type { CodeContext } from '../editor/viewer'
 import { buildPrompt } from './prompt'
+import { icon } from '../shared/icons'
 
 const style = document.createElement('style')
 style.textContent = `
@@ -20,6 +21,11 @@ style.textContent = `
 .ask textarea:focus-visible { outline: 2px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
 .ask .target { display: flex; gap: 6px; align-items: center; }
 .ask .target select { flex: 1; min-width: 0; }
+.ask .target { color: var(--orca-muted-foreground, #aaa); }
+.ask .ai-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: #fff;
+  background: linear-gradient(135deg, #8b5cf6, #3b82f6); }
+.ask .send-ico { display: grid; place-items: center; }
+.ask kbd { font: inherit; font-size: 11px; padding: 0 5px; border-radius: 4px; background: rgba(255, 255, 255, .18); }
 .ask .none { color: var(--orca-muted-foreground, #aaa); font-size: 12px; }
 .ask .result.ok { color: #22c55e; } html.light .ask .result.ok { color: #15803d; }
 `
@@ -41,7 +47,7 @@ const PREVIEW_LINES = 12
 const meta = h('div', { className: 'meta' })
 const preview = h('pre')
 const targetSelect = h('select', { title: 'Orca chat or AI agent terminal; the focused workspace comes first' })
-const reloadBtn = h('button', { type: 'button', title: 'Look for running agents again', textContent: '↻' })
+const reloadBtn = h('button', { type: 'button', className: 'icon-btn', title: 'Look for open chats and agents again' }, icon('refresh-cw', 15))
 const none = h('div', { className: 'none', hidden: true })
 const question = h('textarea', {
   placeholder: 'Your question… (Enter to send, Shift+Enter for a new line)',
@@ -49,18 +55,21 @@ const question = h('textarea', {
 })
 const result = h('span', { className: 'result' })
 const cancelBtn = h('button', { type: 'button', textContent: 'Cancel' })
-const copyBtn = h('button', { type: 'button', textContent: 'Copy prompt', title: 'Copy the question and code to paste anywhere' })
-const sendBtn = h('button', { type: 'button', textContent: 'Send (Enter)' })
+const copyBtn = h('button', { type: 'button', title: 'Copy the question and code to paste anywhere' }, icon('copy', 14), 'Copy prompt')
+const sendBtn = h('button', { type: 'button', className: 'primary' })
+const sendLabel = h('span', { textContent: 'Send' })
+const sendIcon = h('span', { className: 'send-ico' })
+sendBtn.append(sendIcon, sendLabel, h('kbd', { textContent: '↵' }))
 const dialog = h(
   'div',
   { className: 'dialog ask' },
-  h('h2', { textContent: 'Ask AI' }),
+  h('h2', {}, h('span', { className: 'ai-mark' }, icon('sparkles', 16)), 'Ask AI'),
   h(
     'div',
     { className: 'body' },
     meta,
     preview,
-    h('label', { className: 'target' }, 'Send to', targetSelect, reloadBtn),
+    h('label', { className: 'target' }, icon('message-square-text', 15), targetSelect, reloadBtn),
     none,
     question
   ),
@@ -131,7 +140,8 @@ async function loadAgents(): Promise<void> {
 
 function updateButtons(): void {
   const hasTarget = Boolean(targetSelect.value)
-  sendBtn.textContent = hasTarget ? 'Send (Enter)' : 'Copy (Enter)'
+  sendLabel.textContent = hasTarget ? 'Send' : 'Copy'
+  sendIcon.replaceChildren(icon(hasTarget ? 'send' : 'copy', 14))
   sendBtn.disabled = sending || !question.value.trim()
 }
 
