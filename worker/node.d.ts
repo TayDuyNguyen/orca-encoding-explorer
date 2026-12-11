@@ -1,0 +1,39 @@
+// Minimal Node typings for the worker (only what worker/main.ts uses), so `tsc` checks it without
+// an npm install. Orca runs the worker in Node, where these modules exist.
+declare module 'node:fs/promises' {
+  export type Dirent = { name: string; isDirectory(): boolean; isFile(): boolean }
+  export type Stats = { size: number; isFile(): boolean }
+  export type FileHandle = {
+    read(buffer: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>
+    close(): Promise<void>
+  }
+  export function readdir(path: string, options: { withFileTypes: true }): Promise<Dirent[]>
+  export function stat(path: string): Promise<Stats>
+  export function realpath(path: string): Promise<string>
+  export function open(path: string, flags: 'r'): Promise<FileHandle>
+  export function mkdtemp(prefix: string): Promise<string>
+  export function mkdir(path: string, options?: { recursive?: boolean }): Promise<unknown>
+  export function writeFile(path: string, data: string | Uint8Array): Promise<void>
+  export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
+  /** Tests only: the worker itself never creates links. */
+  export function symlink(target: string, path: string, type?: 'file' | 'dir' | 'junction'): Promise<void>
+}
+
+declare module 'node:path' {
+  export const sep: string
+  export function join(...parts: string[]): string
+  export function resolve(...parts: string[]): string
+  export function relative(from: string, to: string): string
+  export function extname(path: string): string
+  export function isAbsolute(path: string): boolean
+}
+
+declare module 'node:os' {
+  export function tmpdir(): string
+}
+
+declare class Buffer extends Uint8Array {
+  static alloc(size: number): Buffer
+  subarray(start?: number, end?: number): Buffer
+  toString(encoding?: 'base64' | 'utf8'): string
+}

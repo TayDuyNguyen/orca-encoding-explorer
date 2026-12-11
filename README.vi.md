@@ -1,0 +1,102 @@
+# Legacy Encoding Viewer
+
+Một viewer **chỉ đọc** cho Orca. Plugin đọc raw bytes của file nguồn cũ, tự nhận diện encoding rồi hiển thị kèm số dòng, tô màu cú pháp và ô tìm kiếm. Có thêm chức năng chuyển cả file sang encoding khác và lưu ra **file mới**. Plugin không bao giờ ghi vào file gốc.
+
+## Cách mở
+
+Mở panel **Legacy Encoding Viewer** (biểu tượng 📄 trên thanh bên phải của Orca), sau đó:
+1. Panel tự dùng **workspace đang mở (focus) trong Orca**. Không có ô chọn workspace; đổi workspace trong Orca thì danh sách tự nạp lại theo workspace mới.
+2. Gõ vào ô lọc để tìm theo tên file hoặc thư mục.
+3. Bấm vào file để mở. Nút `← Files` hoặc `Alt+←` để quay lại danh sách; nút `↻` để đọc lại file từ đĩa.
+
+**Vì sao là panel mà không phải custom editor?** Orca 1.4.304 chỉ đưa raw bytes cho custom editor (`contentKind: "bytes"`) khi file bị coi là **nhị phân**; file `.frm` Shift-JIS bị coi là text và đọc theo UTF-8. Vì vậy panel dùng **worker** (Node) đọc raw bytes bằng `fs`.
+
+| Mục | Giá trị |
+|---|---|
+| Loại file | **Mọi file** (tô màu riêng cho `.frm .bas .cls .ctl` · `.vbp .ini` · `.sql`, còn lại là Plain; file nhị phân chỉ báo, không hiển thị) |
+| Encoding | **45 loại**, chia nhóm: Unicode (UTF-8, UTF-16 LE/BE, UTF-32 LE/BE) · Nhật (Shift-JIS strict, CP932, EUC-JP, ISO-2022-JP) · Trung (GBK, GB18030, Big5) · Hàn (EUC-KR) · Tây Âu, Trung Âu, Kirin, Hy Lạp, Thổ, Do Thái, Ả Rập, Thái, Việt (Windows-125x, ISO-8859-x, KOI8, Mac) · DOS (CP437, IBM866) · ISO-8859-1 strict, US-ASCII, x-user-defined. Tự nhận diện: Unicode và tiếng Nhật, không khớp loại nào thì **mặc định UTF-8**; loại khác chọn tay. Convert đề xuất đích **UTF-8** |
+| Tô màu | **60+ ngôn ngữ** (Web, họ C, script, functional, legacy như COBOL/Fortran/Pascal/RPG/JCL, cấu hình, Markdown, Diff…), tự chọn theo đuôi hoặc tên file (`Dockerfile`, `Makefile`) |
+| Quyền | `trusted-worker` + `workspace:read` (danh sách workspace và đường dẫn). Không có storage, terminal hay network |
+| Orca | `>= 1.4.291`, đã thử trên 1.4.304 |
+
+## Bảo mật của worker (`worker/main.ts`)
+
+- **Chỉ đọc.** Worker chỉ dùng `readdir`, `stat`, `realpath`, `open('r')` và `read`. Không có lệnh ghi, đổi tên, xoá hay truy cập mạng.
+- **Chỉ phục vụ workspace đang focus.** Panel chỉ gửi id, không gửi đường dẫn. Mỗi lần nhận yêu cầu, worker kiểm tra lại id đó có đúng là workspace đang focus (local) không; workspace khác hoặc qua SSH đều bị từ chối.
+- **Từ chối:**
+  - đường dẫn tuyệt đối, đường dẫn có `..`;
+  - file mà sau khi theo symlink lại nằm ngoài workspace;
+  - file hoặc thư mục ẩn (`.env`, `.git/…`) và `node_modules`/`vendor`, kể cả khi gửi thẳng đường dẫn hoặc đi qua symlink;
+  - file lớn hơn 64 MiB.
+- **Đọc theo khúc 512 KiB**, vì mỗi câu trả lời của worker tối đa 1 MiB.
+- **Bỏ qua** file và thư mục ẩn, `node_modules`, `vendor`. Danh sách dừng ở 50.000 file và được gửi theo trang 2.000 file (mỗi câu trả lời tối đa 1 MiB).
+
+## Cách nhận diện encoding (`editor/encoding.ts`)
+
+1. **BOM** (`EF BB BF`, `FF FE`, `FE FF`): độ tin cậy *certain*.
+2. **UTF-16 không có BOM**: ≥ 30% byte ở vị trí lẻ (hoặc chẵn) bằng `00`.
+3. **Chỉ toàn byte ≤ 0x7F**: hiển thị như ASCII/UTF-8.
+4. **UTF-8 hợp lệ tuyệt đối** (chặn overlong và surrogate): UTF-8.
+5. Còn lại thì cho chạy song song bộ quét **Shift-JIS** và **EUC-JP**:
+   - Bên nào không có lỗi cấu trúc thì thắng.
+   - Nếu cả hai đều hợp lệ, so điểm theo tỉ lệ hiragana, katakana và kanji. Khi hoà, chọn Shift-JIS vì đây là mặc định của các công cụ Windows cũ.
+   - Trong nhánh Shift-JIS, nếu có ký tự chỉ CP932 mới có (lead byte `0x87`, `0xED–0xEE`, `0xF0–0xFC`, ví dụ `①` hay `髙`) thì báo **CP932**; nếu không thì báo **Shift-JIS**.
+
+Khi chọn encoding thủ công:
+- **CP932** giải mã đầy đủ các bảng mở rộng NEC/IBM.
+- **Shift-JIS (strict)** thay các ký tự chỉ CP932 có bằng `�` và đếm vào ô "Invalid". Nhờ vậy có thể biết file có thật sự là Shift-JIS thuần hay không.
+
+## Cách dùng
+
+| Thao tác | Cách làm |
+|---|---|
+| Đổi encoding hiển thị | Dropdown **Encoding** (`Auto (…)` = encoding nhận diện được) |
+| Đổi kiểu tô màu | Dropdown **Highlight** (60+ ngôn ngữ, chia nhóm) |
+| Tìm kiếm | `Ctrl/Cmd+F` · `Enter` / `F3` tới kết quả sau · `Shift+Enter` / `Shift+F3` về kết quả trước<br>Nút `Aa` khớp hoa/thường, `W` khớp nguyên từ, `.*` dùng regex |
+| Xem byte gốc của một dòng | Bấm vào **số dòng**: thanh dưới cùng hiện offset và hex (tối đa 512 byte) |
+
+Thanh trạng thái hiển thị:
+- encoding nhận diện được, kèm lý do và độ tin cậy;
+- có BOM hay không, số ký tự chỉ CP932 có;
+- encoding đang dùng để hiển thị;
+- số dòng, kiểu xuống dòng (CRLF / LF / CR / Mixed) và dung lượng.
+
+## Chuyển đổi toàn file (`editor/convert.ts`)
+
+Mở bằng nút **Convert…** trên thanh công cụ, hoặc `Ctrl/Cmd+Shift+E`.
+
+| Mục | Nội dung |
+|---|---|
+| Từ | Encoding viewer đang hiển thị. Nếu chữ đang vỡ thì đổi ở menu Encoding trước |
+| Sang | Mọi encoding trong menu, cộng UTF-8 BOM |
+| Xuống dòng | Giữ nguyên · CRLF · LF |
+| Xem trước | Số dòng, dung lượng trước và sau, **kiểm tra đọc lại** (giải mã bản mới phải ra đúng nội dung), báo nếu kết quả trùng từng byte với file gốc |
+| Ký tự không chuyển được | Liệt kê từng ký tự kèm dòng, cột và mã `U+XXXX`; bấm vào thì nhảy tới dòng đó. Nút lưu bị khoá cho tới khi bạn tích "ghi thành `?`" |
+| Cảnh báo IDE cũ | Báo khi chuyển `.frm/.bas/.cls/.vbp` sang encoding khác CP932/Shift-JIS, vì IDE Windows cũ thường chỉ đọc CP932 |
+| Lưu | **Save as new file…** mở hộp thoại Save của Orca. File đang mở không bị đụng tới |
+
+Mọi bộ mã hoá được dựng bằng cách đảo ngược bộ giải mã của trình duyệt (bảng 1 byte: 128 byte cao; CJK: mọi mã 2 byte; GB18030 thêm dải 4 byte; ISO-2022-JP dùng bảng JIS X 0208 và tự đổi katakana nửa độ rộng sang toàn độ rộng):
+- Ưu tiên hàng IBM `0xFA–0xFC` như Windows làm.
+- Có map các ký tự hay gặp khi nguồn là UTF-8: wave dash `〜` → `0x8160`, dấu trừ `−` → `0x817C`, ¢ £ ¬ ‖ —.
+
+
+## Bảo đảm chỉ đọc và chỉ chạy local
+
+- Viewer chỉ hiển thị bytes worker gửi lên, không có lệnh ghi ngược, nên file gốc giữ nguyên encoding và nội dung. Bản chuyển đổi chỉ được ghi qua `orca.files.saveAs`, ra file mới do bạn chọn sau khi bấm nút.
+- Plugin không gọi mạng. Toàn bộ việc giải mã dùng `TextDecoder` của trình duyệt, không có thư viện ngoài.
+- Nội dung file được escape trước khi đưa vào HTML (có test riêng), nên file nguồn không thể chèn markup vào viewer.
+- File thay đổi ngoài Orca thì bấm `↻` để đọc lại; encoding đã chọn thủ công được giữ nguyên.
+
+## Phát triển
+
+```sh
+orca plugin test .        # 49 test: encoding, convert, tokenizer, search, escape, worker (kể cả chặn đường dẫn)
+orca plugin validate .
+orca plugin check .
+orca plugin dev load .    # cần --approve <fingerprint> do Orca in ra
+orca plugin open local.legacy-encoding-viewer --panel legacy-encoding-viewer
+```
+
+Giới hạn hiện tại:
+- Lưới hiển thị là danh sách ảo (chỉ dựng các dòng đang thấy). Vì vậy bôi đen để copy chỉ lấy được những dòng đang có trên DOM; muốn copy cả file thì dùng Source.
+- Worker không đọc file lớn hơn 64 MiB.

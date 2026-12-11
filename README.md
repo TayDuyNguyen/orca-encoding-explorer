@@ -1,0 +1,120 @@
+# Legacy Encoding Viewer for Orca
+
+A **read-only** viewer for legacy source files in [Orca](https://orca.dev). It reads the raw bytes of a
+file, detects Japanese and Unicode encodings (UTF-8, Shift-JIS, CP932, EUC-JP, UTF-16), lets you pick
+any of 45 encodings by hand, and shows the text with line numbers,
+syntax highlighting and search. A Convert dialog can save a re-encoded copy as a **new file**; the
+original is never written.
+
+Made for old Japanese Windows sources (`.frm`, `.bas`, `.cls`, `.vbp`, `.sql`, …) saved in
+Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any text file works.
+
+[Tiếng Việt](README.vi.md)
+
+## Use
+
+1. Open the **Legacy Encoding Viewer** panel (file icon in Orca's right sidebar).
+2. The panel shows the **workspace focused in Orca**; switch workspace in Orca and the list follows.
+3. Type in the filter (name or folder, several words allowed) and click a file.
+   `← Files` or `Alt+←` goes back; `↻` reads the file again.
+
+| Action | How |
+|---|---|
+| Change the display encoding | **Encoding** menu (`Auto (…)` is the detected one) |
+| Change highlighting | **Highlight** menu: 60+ languages, picked automatically from the file name |
+| Search | `Ctrl/Cmd+F`, `Enter`/`F3` next, `Shift+Enter`/`Shift+F3` previous; `Aa` case, `W` whole word, `.*` regex |
+| Raw bytes of a line | Click its line number: offset and hex appear at the bottom |
+| Convert the whole file | **Convert…** or `Ctrl/Cmd+Shift+E` → pick target encoding and line endings → **Save as new file…** |
+
+## Encodings
+
+| Group | Encodings |
+|---|---|
+| Unicode | UTF-8 · UTF-16 LE/BE · UTF-32 LE/BE |
+| Japanese | Shift-JIS (strict) · CP932 · EUC-JP · ISO-2022-JP |
+| Chinese | GBK · GB18030 · Big5 (HKSCS) |
+| Korean | EUC-KR (CP949) |
+| Western | Windows-1252 · ISO-8859-1 (strict) · ISO-8859-15 · US-ASCII · Mac Roman |
+| DOS | CP437 · IBM866 |
+| European | Windows-1250 · Windows-1257 · ISO-8859-2/3/4/10/13/14/16 |
+| Cyrillic | Windows-1251 · KOI8-R · KOI8-U · ISO-8859-5 · IBM866 · Mac Cyrillic |
+| Other | Greek (1253, 8859-7) · Turkish (1254) · Hebrew (1255, 8859-8, 8859-8-I) · Arabic (1256, 8859-6) · Thai (874) · Vietnamese (1258) · x-user-defined |
+
+All of them can be chosen in the **Encoding** menu and as a **Convert** target. Auto-detection covers
+Unicode (BOMs included) and the Japanese encodings, and falls back to **UTF-8** when nothing fits
+better; for the others pick the encoding by hand. **Convert** proposes UTF-8 as the target.
+
+## Highlighting
+
+Picked from the file suffix or name (`Dockerfile`, `Makefile`, `Gemfile`…), or by hand:
+
+| Group | Languages |
+|---|---|
+| Web | HTML (Vue, Svelte, Razor, JSP, ASP) · XML/SVG · CSS · SCSS/Sass/Less · JavaScript · TypeScript · JSON · PHP · GraphQL |
+| C family | C · C++ · C# · Java · Kotlin · Scala · Go · Rust · Swift · Dart · Objective-C · Groovy/Gradle · Zig |
+| Scripting | Python · Ruby · Perl · Lua · Shell/Bash · PowerShell · Batch · VBScript/VBA/VB.NET · Tcl · AWK · Vim script |
+| Functional | Haskell · F# · OCaml · Elixir · Erlang · Clojure/Lisp/Scheme · Julia · R · MATLAB · Nim · Crystal |
+| Legacy | Basic (`.frm .bas .cls`) · Pascal/Delphi · COBOL · Fortran · Assembly · ABAP · RPG/CL · JCL |
+| Data / Config | SQL · INI/properties · YAML · TOML · Dockerfile · Makefile/CMake · Terraform/HCL · Protocol Buffers · nginx/Apache · Log · CSV |
+| Documents | Markdown · LaTeX · reStructuredText · Diff/Patch |
+
+Block comments, multi-line strings, open tags and code fences carry over lines.
+
+## Encoding detection
+
+1. BOM (`EF BB BF`, `FF FE`, `FE FF`).
+2. UTF-16 without BOM: at least 30% zero bytes in odd (or even) positions.
+3. ASCII only, then strict UTF-8 (overlong forms and surrogates rejected).
+4. Otherwise Shift-JIS and EUC-JP are scanned side by side: a structural error rules one out; if both
+   are valid, the share of hiragana, katakana and kanji decides, and a tie goes to Shift-JIS.
+   CP932-only bytes (lead `0x87`, `0xED–0xEE`, `0xF0–0xFC`, e.g. `①`, `髙`) report **CP932**.
+
+Choosing **Shift-JIS (strict)** by hand replaces CP932-only characters with `�` and counts them, so you
+can tell whether a file is plain JIS X 0208.
+
+## Convert
+
+Targets: every encoding in the menu, plus UTF-8 with BOM; line endings
+kept, CRLF or LF. The dialog shows sizes, a read-back check, and every character the target cannot hold
+(line, column, `U+XXXX`; click to jump). Saving such a file needs an explicit "write them as `?`".
+Converting a `.frm/.bas/.cls/.vbp` away from CP932/Shift-JIS shows a warning, because legacy Windows IDEs
+usually read them as CP932 only.
+
+The encoders are built by inverting the browser's own decoders (for CP932 the IBM rows
+`0xFA–0xFC` preferred, as Windows does), so decoding then encoding a CP932 file gives back the same bytes.
+
+## Safety
+
+- **Read-only.** The worker uses only `readdir`, `stat`, `realpath`, `open('r')` and `read`. It never
+  writes, renames or deletes, and makes no network calls. Converted copies are written only through
+  Orca's Save dialog, to a new file you pick.
+- **Focused workspace only.** The panel sends a workspace id, never a path; the worker checks on every
+  call that it is the focused **local** workspace (SSH workspaces are refused).
+- **Refused:** absolute paths, `..`, anything that resolves outside the workspace through a symlink,
+  any symlink whose real target is hidden or in a dependency folder,
+  hidden files and folders (`.env`, `.git/…`), files over 64 MiB. `node_modules` and `vendor` are skipped.
+- Binary files are detected (NUL bytes outside UTF-16) and not rendered as text.
+- File content is HTML-escaped before display (covered by tests).
+
+**Access:** `trusted-worker` + `workspace:read`. Orca asks you to approve this on install.
+
+## Limits
+
+- The list stops at 50,000 files (sent in pages of 2,000).
+- Lines are virtualized, so a mouse selection copies only the lines on screen.
+- Orca 1.4.304 passes raw bytes to custom editors only for files it treats as binary, which is why this
+  is a panel and not an editor that opens from the Explorer.
+
+## Develop
+
+```sh
+orca plugin types .       # writes .orca/types for tsc
+orca plugin test .        # 49 tests: encoding, convert, tokenizer, search, escape, worker
+orca plugin validate .
+orca plugin dev load .    # then --approve <fingerprint> as Orca prints it
+orca plugin open local.legacy-encoding-viewer --panel legacy-encoding-viewer
+```
+
+## License
+
+[MIT](LICENSE)
