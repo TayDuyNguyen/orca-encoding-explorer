@@ -21,6 +21,7 @@ style.textContent = `
 .ask .target { display: flex; gap: 6px; align-items: center; }
 .ask .target select { flex: 1; min-width: 0; }
 .ask .none { color: var(--orca-muted-foreground, #aaa); font-size: 12px; }
+.ask .result.ok { color: #22c55e; } html.light .ask .result.ok { color: #15803d; }
 `
 document.head.append(style)
 
@@ -39,7 +40,7 @@ const PREVIEW_LINES = 12
 
 const meta = h('div', { className: 'meta' })
 const preview = h('pre')
-const targetSelect = h('select', { title: 'AI agent running in an Orca terminal of the focused workspace' })
+const targetSelect = h('select', { title: 'Orca chat or AI agent terminal; the focused workspace comes first' })
 const reloadBtn = h('button', { type: 'button', title: 'Look for running agents again', textContent: '↻' })
 const none = h('div', { className: 'none', hidden: true })
 const question = h('textarea', {
@@ -76,12 +77,28 @@ let filePath = ''
 let lastTarget: string | null = null
 let sending = false
 
+/**
+ * Copies through the worker: the panel frame is sandboxed and refuses the Clipboard API, which
+ * is only tried first because it is instant where it works.
+ */
+export async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return
+  } catch {
+    // refused in the sandboxed frame: fall through to the worker
+  }
+  await orca.plugin.request('lev.copy', { text })
+}
+
 const errorText = (err: unknown): string =>
   err instanceof Error ? err.message : typeof err === 'object' && err && 'message' in err ? String(err.message) : String(err)
 
 const agentLabel = (a: AgentTarget): string => {
   const state = a.state === 'working' ? 'busy' : a.state === 'done' || a.state === 'waiting' ? 'ready' : 'needs you'
-  return `${a.agent}${a.title ? ` · ${a.title}` : ''} (${state})`
+  const where = a.kind === 'chat' ? 'Chat' : 'Terminal'
+  const ws = a.workspace && !a.inFocus ? ` · ${a.workspace}` : ''
+  return `${where} · ${a.agent}${a.title ? ` · ${a.title}` : ''}${ws} (${state})`
 }
 
 async function loadAgents(): Promise<void> {
@@ -89,12 +106,21 @@ async function loadAgents(): Promise<void> {
   none.hidden = true
   try {
     const { agents } = await orca.plugin.request('lev.agents', undefined)
-    for (const a of agents) targetSelect.append(h('option', { value: a.terminalId, textContent: agentLabel(a) }))
-    if (lastTarget && agents.some((a) => a.terminalId === lastTarget)) targetSelect.value = lastTarget
+    const here = agents.filter((a) => a.inFocus)
+    const other = agents.filter((a) => !a.inFocus)
+    const group = (label: string, list: typeof agents): void => {
+      if (list.length === 0) return
+      const g = h('optgroup', { label })
+      for (const a of list) g.append(h('option', { value: a.id, textContent: agentLabel(a), title: a.title }))
+      targetSelect.append(g)
+    }
+    group('This workspace', here)
+    group('Other workspaces', other)
+    if (lastTarget && agents.some((a) => a.id === lastTarget)) targetSelect.value = lastTarget
     if (agents.length === 0) {
       none.hidden = false
       none.textContent =
-        'No AI agent is running in the focused workspace. Start one (Claude Code, Codex, …) in an Orca terminal and press ↻, or use Copy prompt.'
+        'No Orca chat or AI agent is open. Open a chat (or start Claude Code, Codex, … in a terminal) and press ↻; until then Enter copies the question with the code to paste anywhere.'
     }
   } catch (err) {
     none.hidden = false
@@ -104,7 +130,25 @@ async function loadAgents(): Promise<void> {
 }
 
 function updateButtons(): void {
-  sendBtn.disabled = sending || !targetSelect.value || !question.value.trim()
+  const hasTarget = Boolean(targetSelect.value)
+  sendBtn.textContent = hasTarget ? 'Send (Enter)' : 'Copy (Enter)'
+  sendBtn.disabled = sending || !question.value.trim()
+}
+
+function showResult(text: string, ok = false): void {
+  result.textContent = text
+  result.classList.toggle('ok', ok)
+}
+
+async function copyPrompt(): Promise<boolean> {
+  try {
+    await copyText(prompt())
+    showResult('Copied. Paste it into the chat (Ctrl+V) and press Enter.', true)
+    return true
+  } catch (err) {
+    showResult(`Copy failed: ${errorText(err)}`)
+    return false
+  }
 }
 
 function prompt(): string {
@@ -132,7 +176,7 @@ export function openAsk(code: CodeContext, path: string): void {
   const shown = code.text.split('\n')
   preview.textContent =
     shown.slice(0, PREVIEW_LINES).join('\n') + (shown.length > PREVIEW_LINES ? `\n… (${shown.length - PREVIEW_LINES} more lines)` : '')
-  result.textContent = ''
+  showResult('')
   overlay.hidden = false
   question.focus()
   updateButtons()
@@ -146,17 +190,22 @@ function close(): void {
 async function send(): Promise<void> {
   updateButtons()
   if (sendBtn.disabled) return
-  const terminalId = targetSelect.value
+  const targetId = targetSelect.value
+  if (!targetId) {
+    // No agent terminal: the closest thing to sending is the clipboard, ready for Orca's chat.
+    await copyPrompt()
+    return
+  }
   sending = true
   updateButtons()
-  result.textContent = 'Sending…'
+  showResult('Sending…')
   try {
-    await orca.plugin.request('lev.ask', { terminalId, prompt: prompt() })
-    lastTarget = terminalId
+    await orca.plugin.request('lev.ask', { targetId, prompt: prompt() })
+    lastTarget = targetId
     question.value = ''
     close()
   } catch (err) {
-    result.textContent = `Not sent: ${errorText(err)}`
+    showResult(`Not sent: ${errorText(err)}`)
   } finally {
     sending = false
     updateButtons()
@@ -182,12 +231,7 @@ dialog.addEventListener('keydown', (e) => {
 sendBtn.addEventListener('click', () => void send())
 cancelBtn.addEventListener('click', close)
 reloadBtn.addEventListener('click', () => void loadAgents())
-copyBtn.addEventListener('click', () => {
-  navigator.clipboard
-    ?.writeText(prompt())
-    .then(() => (result.textContent = 'Copied.'))
-    .catch(() => (result.textContent = 'Copy is not allowed here.'))
-})
+copyBtn.addEventListener('click', () => void copyPrompt())
 overlay.addEventListener('click', (e) => {
   if (e.target === overlay) close()
 })

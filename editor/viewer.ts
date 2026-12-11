@@ -1,5 +1,5 @@
 /**
- * Legacy Encoding Viewer: the shared view (toolbar, virtualized lines, search, Convert dialog).
+ * Encoding Explorer: the shared view (toolbar, virtualized lines, search, Convert dialog).
  * Used by the sidebar panel (panel/main.ts), which passes it raw bytes through `showFile`.
  *
  * Read-only by construction: it only renders bytes it is given and never writes them back, so the
@@ -559,6 +559,11 @@ export type CodeContext = {
 }
 
 let askHandler: ((context: CodeContext) => void) | null = null
+/** Writes text to the clipboard; the host page can replace it (sandboxed frames refuse the API). */
+let copyText: (text: string) => Promise<void> = (text) => navigator.clipboard.writeText(text)
+export function setClipboardWriter(writer: (text: string) => Promise<void>): void {
+  copyText = writer
+}
 /** Lets the host page offer "Ask AI…" in the right-click menu; null removes the entry. */
 export function onAsk(handler: ((context: CodeContext) => void) | null): void {
   askHandler = handler
@@ -652,7 +657,7 @@ askItem.addEventListener('click', () => {
 })
 copyItem.addEventListener('click', () => {
   closeMenu()
-  if (pending) void navigator.clipboard?.writeText(pending.text).catch(() => undefined)
+  if (pending) void copyText(pending.text).catch(() => undefined)
 })
 document.addEventListener('mousedown', (e) => {
   if (!ctxMenu.hidden && !ctxMenu.contains(e.target as Node)) closeMenu()

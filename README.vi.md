@@ -1,22 +1,22 @@
-# Legacy Encoding Viewer
+# Encoding Explorer
 
-Một viewer **chỉ đọc** cho Orca. Plugin đọc raw bytes của file nguồn cũ, tự nhận diện encoding rồi hiển thị kèm số dòng, tô màu cú pháp và ô tìm kiếm. Có thêm chức năng chuyển cả file sang encoding khác và lưu ra **file mới**. Plugin không bao giờ ghi vào file gốc.
+Trình duyệt và xem file **chỉ đọc** cho Orca, đọc mọi file theo đúng encoding gốc. Duyệt thư mục bất kỳ dạng cây; mở file thì plugin đọc raw bytes, tự nhận diện encoding (hoặc chọn tay 1 trong 45 loại), hiển thị kèm số dòng, tô màu 60+ ngôn ngữ, tìm kiếm, đến dòng. Chuột phải vào code để hỏi AI (code đã giải mã sẵn). Có chức năng chuyển cả file sang encoding khác và lưu ra **file mới**. Plugin không bao giờ ghi vào file gốc.
 
 ## Cách mở
 
-Mở panel **Legacy Encoding Viewer** (biểu tượng 📄 trên thanh bên phải của Orca), sau đó:
-1. Panel mở theo **workspace đang focus trong Orca** và tự đổi theo. Muốn xem **thư mục bất kỳ trên máy**: gõ/dán đường dẫn vào ô trên cùng rồi Enter (chấp nhận dấu ngoặc kép và link `file://`; dán đường dẫn một file thì mở luôn file đó). Nút `⌂` để quay lại theo workspace của Orca.
-2. Gõ vào ô lọc để tìm theo tên file hoặc thư mục.
+Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải của Orca), sau đó:
+1. Panel mở theo **workspace đang focus trong Orca** và tự đổi theo. Muốn xem **thư mục bất kỳ trên máy**: bấm **📂** để chọn bằng hộp chọn thư mục của Windows, hoặc gõ/dán đường dẫn vào ô trên cùng rồi Enter (chấp nhận dấu ngoặc kép và link `file://`; dán đường dẫn một file thì mở luôn file đó). Nút `⌂` để quay lại theo workspace của Orca. Khi gõ sẽ hiện danh sách gợi ý thư mục/file bên trong (↑/↓, Enter hoặc Tab để chọn; chọn thư mục thì đi sâu tiếp, chọn file thì mở luôn).
+2. File hiện dạng **cây thư mục** của thư mục ở ô đường dẫn (thư mục trước, bên phải là số file/dung lượng; bấm hoặc →/← để mở/đóng, ⊟ để thu gọn hết; quay lại từ file sẽ tự mở tới file đó). Gõ vào ô lọc để tìm theo tên file hoặc thư mục; các thư mục khớp hiện thành gợi ý, chọn một thư mục để chỉ xem file trong đó.
 3. Bấm vào file để mở. Nút `← Files` hoặc `Alt+←` để quay lại danh sách; nút `↻` để đọc lại file từ đĩa.
 4. **Lịch sử (chung toàn plugin):** thư mục đã mở là chip dưới ô đường dẫn, từ khoá đã dùng là chip dưới ô lọc; bấm để dùng lại, `×` xoá một mục, **Clear** xoá hết. Ô lọc trống thì **Recent files** của mọi thư mục hiện trên cùng (file ở thư mục khác sẽ tự chuyển sang thư mục đó). Lưu trong storage cục bộ của plugin: 10 thư mục, 10 từ khoá, 15 file.
 5. **Đến dòng:** ô **Line** hoặc `Ctrl+G` rồi Enter: `120`, `120:5`, `-1` (dòng cuối), `+10` / `-10` (tính từ dòng đang chọn).
-6. **Hỏi AI:** bôi đen đoạn code (hoặc chỉ trỏ vào một dòng), **chuột phải → Ask AI…**, gõ câu hỏi, Enter. Câu hỏi kèm code (đã giải mã, kèm đường dẫn, số dòng, encoding) được gõ vào agent AI (Claude Code, Codex…) đang chạy trong terminal Orca của workspace đang focus, tự nhấn Enter và chuyển sang khung đó. Không bao giờ gõ vào terminal shell thường. Nút **Copy prompt** để dán sang chỗ khác.
+6. **Hỏi AI:** bôi đen đoạn code (hoặc chỉ trỏ vào một dòng), **chuột phải → Ask AI…**, gõ câu hỏi, Enter. Câu hỏi kèm code (đã giải mã, kèm đường dẫn, số dòng, encoding) được gửi vào **chat Orca** bạn chọn (mặc định là chat của workspace đang mở, gửi bằng `orca agent send`; chat đang bận thì xếp hàng) hoặc agent AI trong terminal Orca, rồi Orca chuyển sang workspace/khung đó. Không bao giờ gõ vào terminal shell thường; không có chat nào thì Enter sẽ copy.
 
 **Vì sao là panel mà không phải custom editor?** Orca 1.4.304 chỉ đưa raw bytes cho custom editor (`contentKind: "bytes"`) khi file bị coi là **nhị phân**; file `.frm` Shift-JIS bị coi là text và đọc theo UTF-8. Vì vậy panel dùng **worker** (Node) đọc raw bytes bằng `fs`.
 
 | Mục | Giá trị |
 |---|---|
-| Loại file | **Mọi file** (tô màu riêng cho `.frm .bas .cls .ctl` · `.vbp .ini` · `.sql`, còn lại là Plain; file nhị phân chỉ báo, không hiển thị) |
+| Loại file | **Mọi file** (tô màu riêng cho `.frm .bas .cls .ctl` · `.vbp .ini` · `.sql`, còn lại là Plain; file nhị phân vẫn hiện trong cây nhưng làm mờ kèm nhãn `binary`, mở ra thì báo không chuyển được) |
 | Encoding | **45 loại**, chia nhóm: Unicode (UTF-8, UTF-16 LE/BE, UTF-32 LE/BE) · Nhật (Shift-JIS strict, CP932, EUC-JP, ISO-2022-JP) · Trung (GBK, GB18030, Big5) · Hàn (EUC-KR) · Tây Âu, Trung Âu, Kirin, Hy Lạp, Thổ, Do Thái, Ả Rập, Thái, Việt (Windows-125x, ISO-8859-x, KOI8, Mac) · DOS (CP437, IBM866) · ISO-8859-1 strict, US-ASCII, x-user-defined. Tự nhận diện: Unicode và tiếng Nhật, không khớp loại nào thì **mặc định UTF-8**; loại khác chọn tay. Convert đề xuất đích **UTF-8** |
 | Tô màu | **60+ ngôn ngữ** (Web, họ C, script, functional, legacy như COBOL/Fortran/Pascal/RPG/JCL, cấu hình, Markdown, Diff…), tự chọn theo đuôi hoặc tên file (`Dockerfile`, `Makefile`) |
 | Quyền | `trusted-worker` + `workspace:read` (danh sách workspace và đường dẫn) + `storage:own` (lịch sử, cục bộ) + `agent:read`, `terminal:send` (Hỏi AI: liệt kê agent, gõ câu hỏi) + `workspace:write` (chỉ để chuyển sang khung agent). Không có network |
@@ -25,14 +25,14 @@ Mở panel **Legacy Encoding Viewer** (biểu tượng 📄 trên thanh bên ph�
 ## Bảo mật của worker (`worker/main.ts`)
 
 - **Chỉ đọc.** Worker chỉ dùng `readdir`, `stat`, `realpath`, `open('r')` và `read`. Không có lệnh ghi, đổi tên, xoá hay truy cập mạng.
-- **Chỉ 2 loại gốc.** Workspace local đang focus trong Orca (kiểm tra lại mỗi lần gọi, SSH bị từ chối), hoặc thư mục local do chính bạn gõ đường dẫn. Đường dẫn phải tuyệt đối, thư mục có đoạn ẩn (`.ssh`, `.git`…) bị từ chối. Sau đó panel chỉ gửi id, không gửi đường dẫn.
+- **Chỉ 2 loại gốc.** Workspace local đang focus trong Orca (kiểm tra lại mỗi lần gọi, SSH bị từ chối), hoặc thư mục local do chính bạn gõ đường dẫn. Đường dẫn phải tuyệt đối. Sau đó panel chỉ gửi id, không gửi đường dẫn.
 - **Từ chối:**
   - đường dẫn tuyệt đối, đường dẫn có `..`;
   - file mà sau khi theo symlink lại nằm ngoài workspace;
-  - file hoặc thư mục ẩn (`.env`, `.git/…`) và `node_modules`/`vendor`, kể cả khi gửi thẳng đường dẫn hoặc đi qua symlink;
   - file lớn hơn 64 MiB.
 - **Đọc theo khúc 512 KiB**, vì mỗi câu trả lời của worker tối đa 1 MiB.
-- **Bỏ qua** file và thư mục ẩn, `node_modules`, `vendor`. Danh sách dừng ở 50.000 file và được gửi theo trang 2.000 file (mỗi câu trả lời tối đa 1 MiB).
+- **Hiện tất cả như Explorer của Orca:** file/thư mục ẩn (`.env`, `.git`, `.claude`…) và `node_modules`, `vendor` đều có trong cây và mở được. Cây nạp từng thư mục khi bạn mở nên không giới hạn số file (tối đa 10.000 mục mỗi thư mục).
+- **Ô lọc (tìm kiếm)** dùng chỉ mục bỏ qua `.git`, `node_modules`, `vendor`, `bower_components`, `__pycache__`, dừng ở 200.000 file.
 
 ## Cách nhận diện encoding (`editor/encoding.ts`)
 
@@ -93,11 +93,11 @@ Mọi bộ mã hoá được dựng bằng cách đảo ngược bộ giải mã
 ## Phát triển
 
 ```sh
-orca plugin test .        # 60 test: encoding, convert, tokenizer, search, escape, worker (kể cả chặn đường dẫn)
+orca plugin test .        # 68 test: encoding, convert, tokenizer, search, escape, worker (kể cả chặn đường dẫn)
 orca plugin validate .
 orca plugin check .
 orca plugin dev load .    # cần --approve <fingerprint> do Orca in ra
-orca plugin open local.legacy-encoding-viewer --panel legacy-encoding-viewer
+orca plugin open local.encoding-explorer --panel encoding-explorer
 ```
 
 Giới hạn hiện tại:

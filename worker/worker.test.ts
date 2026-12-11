@@ -88,11 +88,11 @@ test('reports SSH or missing focus instead of serving it', async () => {
   await fx.done()
 })
 
-test('lists every file, Basic sources first, skipping node_modules and hidden files', async () => {
+test('search index: every file, hidden ones included, Basic sources first; .git and node_modules not searched', async () => {
   const fx = await fixture()
   const worker = await mountWorker(main, { host: hostFor(fx.root) })
   const out = (await worker.request('lev.list', { rootId: 'w1' })) as { files: Array<{ path: string }> }
-  assert.deepEqual(out.files.map((f) => f.path), ['SRC/basPublic.BAS', 'SRC/M_test/Frm1.frm', 'notes.md'])
+  assert.deepEqual(out.files.map((f) => f.path), ['SRC/basPublic.BAS', 'SRC/M_test/Frm1.frm', '.env', 'notes.md'])
   await worker.deactivate()
   await fx.done()
 })
@@ -111,15 +111,13 @@ test('reads raw bytes unchanged', async () => {
   await fx.done()
 })
 
-test('refuses paths outside the workspace, hidden files and unknown workspaces', async () => {
+test('reads hidden files too, but refuses paths outside the workspace and unknown workspaces', async () => {
   const fx = await fixture()
   const worker = await mountWorker(main, { host: hostFor(fx.root) })
   const tries: Array<[string, string]> = [
     ['w1', '../secret.txt'],
     ['w1', join(fx.outside, 'secret.txt')],
-    ['w1', '.env'],
-    ['w1', '.git/skip.sql'],
-    ['w1', 'SRC/../.env'],
+    ['w1', 'SRC/../../secret.txt'],
     ['remote', 'x.txt'],
     ['nope', 'SRC/basPublic.BAS']
   ]
@@ -131,6 +129,11 @@ test('refuses paths outside the workspace, hidden files and unknown workspaces',
       refused = true
     }
     assert.ok(refused, `should refuse ${rootId}:${path}`)
+  }
+  // Shown like Orca's explorer shows them.
+  for (const path of ['.env', '.git/skip.sql', 'SRC/../.env', 'node_modules/pkg/skip.txt']) {
+    const read = (await worker.request('lev.read', { rootId: 'w1', path, offset: 0 })) as { size: number }
+    assert.ok(read.size > 0, `should read ${path}`)
   }
   await worker.deactivate()
   await fx.done()
@@ -173,25 +176,25 @@ test('any file type can be read, and long lists come in pages', async () => {
   await fx.done()
 })
 
-test('a symlink with a plain name cannot reach hidden files or dependency folders', async () => {
+test('a symlink cannot lead out of the workspace; links inside it work', async () => {
   const fx = await fixture()
   try {
+    await symlink(join(fx.outside, 'secret.txt'), join(fx.root, 'out.txt'), 'file')
     await symlink(join(fx.root, '.env'), join(fx.root, 'link.txt'), 'file')
-    await symlink(join(fx.root, 'node_modules', 'pkg', 'skip.txt'), join(fx.root, 'dep.txt'), 'file')
   } catch {
     await fx.done()
     return // creating symlinks needs extra rights on some Windows setups
   }
   const worker = await mountWorker(main, { host: hostFor(fx.root) })
-  for (const path of ['link.txt', 'dep.txt', 'node_modules/pkg/skip.txt']) {
-    let refused = false
-    try {
-      await worker.request('lev.read', { rootId: 'w1', path, offset: 0 })
-    } catch {
-      refused = true
-    }
-    assert.ok(refused, `should refuse ${path}`)
+  let refused = false
+  try {
+    await worker.request('lev.read', { rootId: 'w1', path: 'out.txt', offset: 0 })
+  } catch {
+    refused = true
   }
+  assert.ok(refused, 'a link to a file outside the workspace must be refused')
+  const inside = (await worker.request('lev.read', { rootId: 'w1', path: 'link.txt', offset: 0 })) as { size: number }
+  assert.equal(inside.size, 8)
   await worker.deactivate()
   await fx.done()
 })
@@ -226,13 +229,11 @@ test('a folder opened by path is served like the workspace, with the same refusa
     file: string | null
   }
   assert.equal(byFile.file, 'basPublic.BAS')
-  // Still refused: escaping the folder, hidden files, relative or missing paths, hidden folders.
+  // Still refused: escaping the folder, relative or missing paths, unknown roots.
   const refusals: Array<() => Promise<unknown>> = [
     () => worker.request('lev.read', { rootId: opened.root.id, path: '../secret.txt', offset: 0 }),
     () => worker.request('lev.open', { path: 'relative/path' }),
     () => worker.request('lev.open', { path: join(fx.outside, 'missing') }),
-    () => worker.request('lev.open', { path: join(fx.root, '.git') }),
-    () => worker.request('lev.open', { path: join(fx.root, '.env') }),
     () => worker.request('lev.list', { rootId: `dir:${fx.outside}` })
   ]
   for (const call of refusals) {
@@ -244,6 +245,8 @@ test('a folder opened by path is served like the workspace, with the same refusa
     }
     assert.ok(refused, 'must be refused')
   }
+  const hidden = (await worker.request('lev.open', { path: join(fx.root, '.git') })) as { root: { name: string } }
+  assert.equal(hidden.root.name, '.git')
   await worker.deactivate()
   await fx.done()
 })
@@ -273,22 +276,23 @@ const hostWithAgents = (root: string) =>
     }
   })
 
-test('Ask AI lists agent terminals only, idle first, and types the prompt with Enter', async () => {
+test('Ask AI lists agent terminals only and types the prompt with Enter', async () => {
   const fx = await fixture()
   const host = hostWithAgents(fx.root)
   const worker = await mountWorker(main, { host })
-  const { agents } = (await worker.request('lev.agents')) as { agents: Array<{ terminalId: string }> }
-  assert.deepEqual(agents.map((a) => a.terminalId), ['t-idle', 't-busy'])
-  const answer = await worker.request('lev.ask', { terminalId: 't-idle', prompt: 'Why?\n```\nx = 1\n```' })
+  const { agents } = (await worker.request('lev.agents')) as { agents: Array<{ id: string }> }
+  // No orca CLI answer in tests, so only the two agent terminals are listed; the idle one first.
+  assert.deepEqual(agents.map((a) => a.id).filter((id) => id.startsWith('term:')), ['term:t-idle', 'term:t-busy'])
+  const answer = await worker.request('lev.ask', { targetId: 'term:t-idle', prompt: 'Why?\n```\nx = 1\n```' })
   assert.deepEqual(host.refusals, [])
   assert.deepEqual(answer, { accepted: true, focused: true })
   assert.deepEqual(host.callsOf('terminal.sendText'), [{ terminalId: 't-idle', text: 'Why?\n```\nx = 1\n```', enter: true }])
-  // A plain shell, an unknown terminal or an empty prompt is refused, and nothing more is typed.
   for (const params of [
-    { terminalId: 't-shell', prompt: 'rm -rf /' },
-    { terminalId: 'nope', prompt: 'x' },
-    { terminalId: 't-idle', prompt: '   ' },
-    { terminalId: 't-idle', prompt: 'x'.repeat(main.MAX_PROMPT + 1) }
+    { targetId: 'term:t-shell', prompt: 'rm -rf /' },
+    { targetId: 'term:nope', prompt: 'x' },
+    { targetId: 't-idle', prompt: 'x' },
+    { targetId: 'term:t-idle', prompt: '   ' },
+    { targetId: 'term:t-idle', prompt: 'x'.repeat(main.MAX_PROMPT + 1) }
   ]) {
     let refused = false
     try {
@@ -296,9 +300,87 @@ test('Ask AI lists agent terminals only, idle first, and types the prompt with E
     } catch {
       refused = true
     }
-    assert.ok(refused, `should refuse ${params.terminalId}`)
+    assert.ok(refused, `should refuse ${params.targetId}`)
   }
   assert.equal(host.callsOf('terminal.sendText').length, 1)
   await worker.deactivate()
   await fx.done()
+})
+
+test('built-in chats: parsed from orca agent list, focused workspace first, odd ids dropped', () => {
+  const json = {
+    ok: true,
+    result: {
+      agents: [
+        { orcaSessionId: 'old-1', kind: 'chat', agent: 'codex', state: 'done', worktreeId: 'r::C:/w/other', workspace: 'other', hostId: 'local', title: 'Old', updatedAt: 50 },
+        { orcaSessionId: 'new-2', kind: 'chat', agent: 'claude', state: 'done', worktreeId: 'r::C:/w/other', workspace: 'other', hostId: 'local', title: 'New', updatedAt: 90 },
+        { orcaSessionId: 'here-3', kind: 'chat', agent: 'claude', state: 'working', worktreeId: 'r::C:\\w\\focus', workspace: 'focus', hostId: 'local', title: 'Here', updatedAt: 10 },
+        { orcaSessionId: 'term-4', kind: 'terminal', agent: 'claude', state: 'done', updatedAt: 99 },
+        { orcaSessionId: 'bad id; rm', kind: 'chat', agent: 'claude', state: 'done', updatedAt: 99 },
+        { orcaSessionId: 'ssh-5', kind: 'chat', agent: 'claude', state: 'done', hostId: 'ssh:box', updatedAt: 99 }
+      ]
+    }
+  }
+  const ranked = main.rankTargets(main.parseChats(json, 'C:/w/focus/'))
+  assert.deepEqual(ranked.map((t) => t.id), ['chat:here-3', 'chat:new-2', 'chat:old-1'])
+  assert.equal(ranked[0].inFocus, true)
+  assert.deepEqual(main.parseChats({ nope: 1 }, ''), [])
+  assert.equal(main.chatPath('abc::D:/x'), 'D:/x')
+})
+
+test('clipboard command per platform; Windows reads UTF-8 so Japanese survives', () => {
+  const win = main.clipboardCommand('win32')
+  assert.equal(win.command, 'powershell.exe')
+  assert.match(win.args.join(' '), /InputEncoding = \[Text\.Encoding\]::UTF8; Set-Clipboard/)
+  assert.equal(main.clipboardCommand('darwin').command, 'pbcopy')
+  assert.equal(main.clipboardCommand('linux').command, 'xclip')
+})
+
+test('path box suggestions: folders first, prefix before contains, hidden ones included', async () => {
+  const fx = await fixture()
+  await writeFile(join(fx.root, 'SRC', 'srcNotes.txt'), 'x')
+  assert.deepEqual(main.splitTyped('D:'), { dir: 'D:\\', prefix: '' })
+  assert.deepEqual(main.splitTyped('D:\\a\\b'), { dir: 'D:\\a\\', prefix: 'b' })
+  assert.equal(main.splitTyped('relative'), null)
+  const all = await main.completePath(`${fx.root}/`)
+  assert.deepEqual(all.entries.map((e) => `${e.kind}:${e.name}`), ['dir:.git', 'dir:node_modules', 'dir:SRC', 'file:.env', 'file:notes.md'])
+  const some = await main.completePath(join(fx.root, 'SRC', 's'))
+  assert.deepEqual(some.entries.map((e) => `${e.kind}:${e.name}`), ['file:srcNotes.txt', 'dir:M_test', 'file:basPublic.BAS'])
+  assert.deepEqual((await main.completePath(join(fx.root, '.git') + '/')).entries.map((e) => e.name), ['skip.sql'])
+  assert.deepEqual((await main.completePath('no/such')).entries, [])
+  await fx.done()
+})
+
+test('tree folders: every entry, hidden and dependency folders included, and no way out', async () => {
+  const fx = await fixture()
+  const worker = await mountWorker(main, { host: hostFor(fx.root) })
+  const top = (await worker.request('lev.dir', { rootId: 'w1', path: '' })) as { entries: Array<{ name: string; kind: string; size: number }> }
+  assert.deepEqual(top.entries.map((e) => `${e.kind}:${e.name}`).sort(), ['dir:.git', 'dir:SRC', 'dir:node_modules', 'file:.env', 'file:notes.md'])
+  assert.equal(top.entries.find((e) => e.name === '.env')?.size, 8)
+  const dep = (await worker.request('lev.dir', { rootId: 'w1', path: 'node_modules/pkg' })) as { entries: Array<{ name: string }> }
+  assert.deepEqual(dep.entries.map((e) => e.name), ['skip.txt'])
+  for (const path of ['..', 'SRC/../..', fx.outside]) {
+    let refused = false
+    try {
+      await worker.request('lev.dir', { rootId: 'w1', path })
+    } catch {
+      refused = true
+    }
+    assert.ok(refused, `should refuse ${path}`)
+  }
+  await worker.deactivate()
+  await fx.done()
+})
+
+test('folder dialog per platform; the start folder never goes into the script', () => {
+  const win = main.folderDialogCommand('win32')
+  assert.equal(win?.command, 'powershell.exe')
+  assert.ok(win?.args.includes('-STA'))
+  const script = win?.args[win.args.length - 1] ?? ''
+  assert.match(script, /FolderBrowserDialog/)
+  assert.match(script, /\$env:LEV_START/)
+  assert.match(script, /OutputEncoding = \[Text\.Encoding\]::UTF8/)
+  assert.equal(main.folderDialogCommand('darwin')?.command, 'osascript')
+  assert.equal(main.folderDialogCommand('linux')?.command, 'zenity')
+  assert.equal(main.folderDialogCommand('aix'), null)
 })

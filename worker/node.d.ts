@@ -39,3 +39,16 @@ declare class Buffer extends Uint8Array {
   subarray(start?: number, end?: number): Buffer
   toString(encoding?: 'base64' | 'utf8'): string
 }
+
+declare module 'node:child_process' {
+  export type ChildProcess = {
+    stdin: { end(data: string | Uint8Array): void } | null
+    stdout: { on(event: 'data', listener: (chunk: Uint8Array) => void): void } | null
+    kill(): void
+    on(event: 'error', listener: (err: Error) => void): void
+    on(event: 'close', listener: (code: number | null) => void): void
+  }
+  export function spawn(command: string, args: string[], options?: { stdio?: Array<'pipe' | 'ignore'>; windowsHide?: boolean; env?: Record<string, string | undefined> }): ChildProcess
+}
+
+declare const process: { platform: string; execPath: string; env: Record<string, string | undefined> }

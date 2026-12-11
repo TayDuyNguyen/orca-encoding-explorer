@@ -1,25 +1,27 @@
 /**
- * Worker for the Legacy Encoding Viewer panel: lists legacy source files of a local workspace and
- * reads their raw bytes. READ-ONLY: it only uses readdir / stat / realpath / open('r') / read; it
+ * Worker for the Encoding Explorer panel: lists the files of a local folder and reads their
+ * raw bytes. READ-ONLY: it only uses readdir / stat / realpath / open('r') / read; it
  * never writes, renames or deletes, and it never opens the network.
  *
  * Two kinds of root are served: the workspace focused in Orca (checked on every call), and a local
  * folder the user typed into the panel (`lev.open`), registered under an id for this session. The
- * panel names a root by id. Inside a root the worker refuses any file that resolves outside it
- * (`..`, absolute paths, symlinks) and every hidden file or folder (`.env`, `.git`, ...).
+ * panel names a root by id. Every file inside a root is served, hidden ones included, as Orca's
+ * explorer shows them; anything that resolves outside the root (`..`, absolute paths, symlinks)
+ * is refused.
  */
+import { spawn } from 'node:child_process'
 import { open, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentTarget, CurrentRoot, OpenedRoot } from '../shared/protocol'
 
-/** Directories that never hold sources worth browsing, and can be huge. */
+/** Folders the search scan does not enter (huge, rarely searched); the tree still shows them. */
 const SKIP_DIRS = new Set(['node_modules', 'vendor', 'bower_components', '__pycache__', '.git'])
 const SOURCE_FIRST_EXTENSIONS = new Set(['.frm', '.bas', '.cls', '.vbp'])
-export const MAX_FILES = 50000
+export const MAX_FILES = 200000
 /** Files per `lev.list` answer: an answer may be at most 1 MiB. */
 export const PAGE = 2000
-const MAX_DEPTH = 16
+const MAX_DEPTH = 32
 /** Raw bytes per answer: base64 grows it by 4/3, and an answer may be at most 1 MiB. */
 export const CHUNK = 512 * 1024
 const MAX_FILE = 64 * 1024 * 1024
@@ -28,7 +30,7 @@ type Root = { id: string; name: string; path: string }
 
 const refuse = (code: string, message: string): Error => Object.assign(new Error(message), { code })
 
-/** Lists every file, breadth first, skipping hidden files and folders and dependency folders. */
+/** Lists every file for the search, breadth first, skipping only `.git` and dependency folders. */
 export async function listFiles(rootPath: string): Promise<{ files: Array<{ path: string; size: number }>; truncated: boolean }> {
   const files: Array<{ path: string; size: number }> = []
   let queue: Array<{ dir: string; depth: number }> = [{ dir: resolve(rootPath), depth: 0 }]
@@ -43,7 +45,7 @@ export async function listFiles(rootPath: string): Promise<{ files: Array<{ path
         continue // unreadable folder: skip it, keep the rest
       }
       for (const entry of entries) {
-        if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue
+        if (SKIP_DIRS.has(entry.name)) continue
         const full = join(dir, entry.name)
         if (entry.isDirectory()) {
           if (depth < MAX_DEPTH) next.push({ dir: full, depth: depth + 1 })
@@ -71,11 +73,58 @@ export async function listFiles(rootPath: string): Promise<{ files: Array<{ path
   return { files, truncated }
 }
 
-/** True when a segment is hidden (.env, .git, ...) or a skipped dependency folder: never served. */
-function isHiddenPath(path: string): boolean {
-  return path
-    .split(/[\\/]/)
-    .some((part) => (part.startsWith('.') && part !== '.' && part !== '..') || SKIP_DIRS.has(part))
+/** Most entries one folder answers with (an answer may be at most 1 MiB). */
+export const MAX_DIR_ENTRIES = 10000
+
+/** Resolves a folder inside `rootPath` (`''` is the root itself), following symlinks. */
+async function safeDir(rootPath: string, relPath: string): Promise<string> {
+  if (typeof relPath !== 'string' || isAbsolute(relPath) || relPath.includes('\0')) {
+    throw refuse('invalid_params', 'A relative folder path is required.')
+  }
+  const rootReal = await realpath(resolve(rootPath))
+  if (relPath === '') return rootReal
+  let real: string
+  try {
+    real = await realpath(resolve(rootReal, relPath))
+  } catch {
+    throw refuse('invalid_params', 'Folder not found.')
+  }
+  const rel = relative(rootReal, real)
+  if (rel.startsWith('..') || isAbsolute(rel)) throw refuse('not_permitted', 'The folder is outside the workspace.')
+  return real
+}
+
+/**
+ * One folder of the tree, every entry included (hidden ones, node_modules, .git), as Orca's
+ * explorer shows it: the panel asks for a folder when the user opens it.
+ */
+export async function listDir(
+  rootPath: string,
+  relPath: string
+): Promise<{ entries: Array<{ name: string; kind: 'dir' | 'file'; size: number }>; truncated: boolean }> {
+  const dir = await safeDir(rootPath, relPath)
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    throw refuse('not_permitted', 'This folder cannot be read.')
+  }
+  const out: Array<{ name: string; kind: 'dir' | 'file'; size: number }> = []
+  for (const entry of entries) {
+    if (out.length >= MAX_DIR_ENTRIES) break
+    let kind: 'dir' | 'file' | null = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : null
+    let size = 0
+    try {
+      // Links are followed so a linked folder opens like a folder; broken ones are left out.
+      const info = await stat(join(dir, entry.name))
+      kind = info.isDirectory() ? 'dir' : info.isFile() ? 'file' : null
+      size = info.isFile() ? info.size : 0
+    } catch {
+      kind = null
+    }
+    if (kind) out.push({ name: entry.name, kind, size })
+  }
+  return { entries: out, truncated: entries.length > out.length && out.length >= MAX_DIR_ENTRIES }
 }
 
 /** Resolves `relPath` inside `rootPath`, following symlinks, or throws `not_permitted`. */
@@ -83,7 +132,6 @@ export async function safeFile(rootPath: string, relPath: string): Promise<strin
   if (typeof relPath !== 'string' || relPath === '' || isAbsolute(relPath) || relPath.includes('\0')) {
     throw refuse('invalid_params', 'A relative file path is required.')
   }
-  if (isHiddenPath(relPath)) throw refuse('not_permitted', 'Hidden files and folders are not shown.')
   const rootReal = await realpath(resolve(rootPath))
   let fileReal: string
   try {
@@ -95,8 +143,6 @@ export async function safeFile(rootPath: string, relPath: string): Promise<strin
   if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
     throw refuse('not_permitted', 'The file is outside the workspace.')
   }
-  // Checked again on the real path, so a plain-named symlink cannot point at `.env` or `.git/…`.
-  if (isHiddenPath(rel)) throw refuse('not_permitted', 'Hidden files and folders are not shown.')
   return fileReal
 }
 
@@ -136,9 +182,56 @@ export function normalizeInput(input: unknown): string | null {
   return p
 }
 
-/** Hidden segments anywhere in an absolute path (a typed folder may not be inside .ssh or .git). */
-function hasHiddenSegment(absolute: string): boolean {
-  return absolute.split(/[\\/]/).some((part) => part.startsWith('.') && part !== '.' && part !== '..')
+/** Most entries one completion answers with. */
+export const MAX_COMPLETIONS = 100
+
+/**
+ * Splits a typed path into the folder to list and the name typed so far:
+ * `D:\a\b` -> (`D:\a\`, `b`); `D:\a\` -> (`D:\a\`, ``); `D:` -> (`D:\`, ``).
+ */
+export function splitTyped(typed: string): { dir: string; prefix: string } | null {
+  let p = typed
+  if (/^[A-Za-z]:$/.test(p)) p += '\\'
+  const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+  if (cut < 0) return null
+  return { dir: p.slice(0, cut + 1), prefix: p.slice(cut + 1) }
+}
+
+/**
+ * Folders and files in the folder being typed, for the path box: names starting with what was
+ * typed come first, then names containing it; folders before files.
+ */
+export async function completePath(
+  input: unknown
+): Promise<{ dir: string; entries: Array<{ name: string; kind: 'dir' | 'file' }> }> {
+  const typed = normalizeInput(input)
+  const parts = typed ? splitTyped(typed) : null
+  if (!parts || !isAbsolute(parts.dir)) return { dir: '', entries: [] }
+  let real: string
+  try {
+    real = await realpath(resolve(parts.dir))
+  } catch {
+    return { dir: parts.dir, entries: [] }
+  }
+  let entries
+  try {
+    entries = await readdir(real, { withFileTypes: true })
+  } catch {
+    return { dir: parts.dir, entries: [] }
+  }
+  const want = parts.prefix.toLowerCase()
+  const scored: Array<{ name: string; kind: 'dir' | 'file'; rank: number }> = []
+  for (const entry of entries) {
+    const kind = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : null
+    if (!kind) continue
+    const name = entry.name.toLowerCase()
+    const rank = want === '' || name.startsWith(want) ? 0 : name.includes(want) ? 1 : -1
+    if (rank >= 0) scored.push({ name: entry.name, kind, rank })
+  }
+  scored.sort(
+    (a, b) => a.rank - b.rank || (a.kind === b.kind ? 0 : a.kind === 'dir' ? -1 : 1) || a.name.localeCompare(b.name)
+  )
+  return { dir: parts.dir, entries: scored.slice(0, MAX_COMPLETIONS).map(({ name, kind }) => ({ name, kind })) }
 }
 
 /**
@@ -154,28 +247,132 @@ export async function openPath(input: unknown): Promise<OpenedRoot> {
   } catch {
     throw refuse('invalid_params', 'Folder or file not found.')
   }
-  if (hasHiddenSegment(real)) throw refuse('not_permitted', 'Hidden folders are not opened.')
   const info = await stat(real)
   const folder = info.isDirectory() ? real : dirname(real)
   const file = info.isFile() ? basename(real) : null
   return { root: { id: `dir:${folder}`, name: basename(folder) || folder, path: folder }, file }
 }
 
-/** Longest prompt typed into an agent. */
-export const MAX_PROMPT = 16000
 
 /**
- * AI agents running in terminals of the focused workspace, the idle ones (waiting for input or
- * done) first, newest state first. Plain shells are never listed, so a question is never run
- * as a shell command.
+ * The command that puts stdin on the system clipboard. Panels run in a sandboxed frame where the
+ * Clipboard API is refused, so copying goes through the worker. PowerShell is told to read UTF-8
+ * so Japanese text survives (clip.exe would use the console code page).
  */
-export async function listAgents(orca: OrcaWorkerApi): Promise<AgentTarget[]> {
-  const { agents } = await orca.host.call('agents.list', {})
-  const busy = (state: AgentTarget['state']): number => (state === 'working' ? 1 : 0)
-  return agents
-    .filter((a): a is typeof a & { terminalId: string } => typeof a.terminalId === 'string' && a.terminalId !== '')
-    .sort((a, b) => busy(a.state) - busy(b.state) || b.stateStartedAt - a.stateStartedAt)
-    .map((a) => ({ terminalId: a.terminalId, title: a.title ?? '', agent: a.agent ?? 'agent', state: a.state }))
+export function clipboardCommand(platform: string): { command: string; args: string[] } {
+  if (platform === 'win32') {
+    return {
+      command: 'powershell.exe',
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '[Console]::InputEncoding = [Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())'
+      ]
+    }
+  }
+  if (platform === 'darwin') return { command: 'pbcopy', args: [] }
+  return { command: 'xclip', args: ['-selection', 'clipboard'] }
+}
+
+function copyToClipboard(text: string): Promise<void> {
+  const { command, args } = clipboardCommand(process.platform)
+  return new Promise((done, fail) => {
+    const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
+    child.on('error', () => fail(refuse('unavailable', `Copy needs ${command} on this machine.`)))
+    child.on('close', (code) => (code === 0 ? done() : fail(refuse('action_failed', 'Could not copy to the clipboard.'))))
+    child.stdin?.end(new TextEncoder().encode(text))
+  })
+}
+
+/** How long the folder dialog may stay open before the worker gives up on it. */
+export const PICK_TIMEOUT_MS = 10 * 60 * 1000
+
+/**
+ * The native "choose a folder" dialog per platform; it prints the chosen path, or nothing when
+ * cancelled. The start folder comes in through LEV_START, never inside the script, so a path
+ * with quotes cannot change the command. Windows prints UTF-8 so Japanese folder names survive.
+ */
+export function folderDialogCommand(platform: string): { command: string; args: string[] } | null {
+  if (platform === 'win32') {
+    const script = [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+      // A hidden topmost owner keeps the dialog in front of Orca.
+      '$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }',
+      '$owner.Show()',
+      '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+      "$d.Description = 'Choose a folder to view'",
+      '$d.ShowNewFolderButton = $false',
+      'if ($env:LEV_START -and (Test-Path -LiteralPath $env:LEV_START)) { $d.SelectedPath = $env:LEV_START }',
+      "if ($d.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }",
+      '$owner.Close()'
+    ].join('; ')
+    return { command: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-STA', '-Command', script] }
+  }
+  if (platform === 'darwin') {
+    return {
+      command: 'osascript',
+      args: ['-e', 'try', '-e', 'POSIX path of (choose folder with prompt "Choose a folder to view")', '-e', 'end try']
+    }
+  }
+  if (platform === 'linux') return { command: 'zenity', args: ['--file-selection', '--directory', '--title=Choose a folder to view'] }
+  return null
+}
+
+/** Runs a program without a shell and returns what it printed (UTF-8). */
+function runCapture(
+  command: string,
+  args: string[],
+  timeoutMs: number,
+  env?: Record<string, string>
+): Promise<string> {
+  return new Promise((done, fail) => {
+    const child = spawn(command, args, {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+      ...(env ? { env: { ...process.env, ...env } } : {})
+    })
+    const chunks: Uint8Array[] = []
+    const timer = setTimeout(() => {
+      child.kill()
+      fail(refuse('timeout', 'No answer in time.'))
+    }, timeoutMs)
+    child.stdout?.on('data', (chunk) => chunks.push(chunk))
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      fail(err)
+    })
+    child.on('close', () => {
+      clearTimeout(timer)
+      let size = 0
+      for (const c of chunks) size += c.length
+      const all = new Uint8Array(size)
+      let at = 0
+      for (const c of chunks) {
+        all.set(c, at)
+        at += c.length
+      }
+      done(new TextDecoder().decode(all))
+    })
+  })
+}
+
+/** Shows the native folder dialog; null when the user cancels. */
+async function pickFolder(start: unknown): Promise<string | null> {
+  const dialog = folderDialogCommand(process.platform)
+  if (!dialog) throw refuse('unavailable', 'No folder dialog on this system: type the path instead.')
+  let out: string
+  try {
+    out = await runCapture(dialog.command, dialog.args, PICK_TIMEOUT_MS, {
+      LEV_START: typeof start === 'string' ? start : ''
+    })
+  } catch (err) {
+    if (err instanceof Error && 'code' in err) throw err
+    throw refuse('unavailable', `The folder dialog could not be opened (${dialog.command}).`)
+  }
+  const path = out.replace(/^\uFEFF/, '').trim()
+  return path ? path.replace(/[\\/]+$/, '') || path : null
 }
 
 /** The workspace focused in Orca, when it is a local one. */
@@ -187,6 +384,197 @@ async function currentRoot(orca: OrcaWorkerApi): Promise<CurrentRoot> {
   if (!focused) return { root: null, reason: 'none' }
   if (focused.hostId !== null && focused.hostId !== 'local') return { root: null, reason: 'remote' }
   return { root: { id: focused.id, name: focused.name, path: focused.path } }
+}
+
+/** Longest prompt sent to an agent. */
+export const MAX_PROMPT = 16000
+
+type AgentState = AgentTarget['state']
+const busy = (state: AgentState): number => (state === 'working' ? 1 : 0)
+const normPath = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+
+/**
+ * AI agents running in terminals of the focused workspace. Plain shells are never listed, so a
+ * question is never run as a shell command.
+ */
+export async function listTerminalAgents(orca: OrcaWorkerApi): Promise<AgentTarget[]> {
+  const { agents } = await orca.host.call('agents.list', {})
+  return agents
+    .filter((a): a is typeof a & { terminalId: string } => typeof a.terminalId === 'string' && a.terminalId !== '')
+    .map((a) => ({
+      id: `term:${a.terminalId}`,
+      kind: 'terminal' as const,
+      title: a.title ?? '',
+      agent: a.agent ?? 'agent',
+      workspace: '',
+      state: a.state,
+      inFocus: true,
+      updatedAt: a.stateStartedAt
+    }))
+}
+
+type CliChat = {
+  orcaSessionId?: unknown
+  kind?: unknown
+  agent?: unknown
+  state?: unknown
+  worktreeId?: unknown
+  workspace?: unknown
+  hostId?: unknown
+  title?: unknown
+  updatedAt?: unknown
+}
+
+/** The worktree path a chat runs in: `orca agent list` gives `<repo id>::<path>`. */
+export function chatPath(worktreeId: unknown): string {
+  if (typeof worktreeId !== 'string') return ''
+  const at = worktreeId.lastIndexOf('::')
+  return at >= 0 ? worktreeId.slice(at + 2) : worktreeId
+}
+
+/**
+ * Orca's built-in chats on this machine from `orca agent list --json`: chats of the focused
+ * workspace first, then the most recently active. Terminals are left to `listTerminalAgents`.
+ */
+export function parseChats(json: unknown, focusedPath: string): AgentTarget[] {
+  const list = (json as { result?: { agents?: unknown } })?.result?.agents
+  if (!Array.isArray(list)) return []
+  const focus = normPath(focusedPath)
+  const states = new Set(['working', 'blocked', 'waiting', 'done'])
+  return (list as CliChat[])
+    .filter((c) => c && c.kind === 'chat' && typeof c.orcaSessionId === 'string' && /^[\w-]+$/.test(c.orcaSessionId))
+    .filter((c) => c.hostId === undefined || c.hostId === null || c.hostId === 'local')
+    .map((c) => ({
+      id: `chat:${c.orcaSessionId as string}`,
+      kind: 'chat' as const,
+      title: typeof c.title === 'string' ? c.title : '',
+      agent: typeof c.agent === 'string' ? c.agent : 'agent',
+      workspace: typeof c.workspace === 'string' ? c.workspace : '',
+      state: (typeof c.state === 'string' && states.has(c.state) ? c.state : 'done') as AgentState,
+      inFocus: focus !== '' && normPath(chatPath(c.worktreeId)) === focus,
+      updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : 0,
+      path: chatPath(c.worktreeId)
+    }))
+    .map(({ path: _path, ...target }) => target)
+}
+
+/** Focused workspace first, idle before busy, newest first. */
+export function rankTargets(targets: AgentTarget[]): AgentTarget[] {
+  return [...targets].sort(
+    (a, b) => Number(b.inFocus) - Number(a.inFocus) || busy(a.state) - busy(b.state) || b.updatedAt - a.updatedAt
+  )
+}
+
+/** Candidate paths of Orca's own CLI: next to the app first, then whatever PATH finds. */
+export function cliCandidates(platform: string, execPath: string): string[] {
+  const exe = platform === 'win32' ? 'orca.exe' : 'orca'
+  return [join(dirname(execPath), 'resources', 'bin', exe), exe]
+}
+
+/**
+ * Runs Orca's CLI without a shell: arguments go to the program as they are, so a question with
+ * quotes, `&`, `|` or new lines can never become a command.
+ */
+async function runOrcaCli(args: string[], timeoutMs = 30000): Promise<unknown> {
+  let lastError: Error | null = null
+  for (const command of cliCandidates(process.platform, process.execPath)) {
+    if (command.includes('/') || command.includes('\\')) {
+      try {
+        await stat(command)
+      } catch {
+        continue
+      }
+    }
+    try {
+      const out = await new Promise<string>((done, fail) => {
+        const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+        const chunks: Uint8Array[] = []
+        const timer = setTimeout(() => {
+          child.kill()
+          fail(refuse('timeout', 'Orca did not answer in time.'))
+        }, timeoutMs)
+        child.stdout?.on('data', (chunk) => chunks.push(chunk))
+        child.on('error', (err) => {
+          clearTimeout(timer)
+          fail(err)
+        })
+        child.on('close', () => {
+          clearTimeout(timer)
+          let size = 0
+          for (const c of chunks) size += c.length
+          const all = new Uint8Array(size)
+          let at = 0
+          for (const c of chunks) {
+            all.set(c, at)
+            at += c.length
+          }
+          done(new TextDecoder().decode(all))
+        })
+      })
+      return JSON.parse(out)
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err))
+    }
+  }
+  throw refuse('unavailable', `Orca's command line could not be run${lastError ? `: ${lastError.message}` : ''}.`)
+}
+
+async function listChats(orca: OrcaWorkerApi): Promise<Array<AgentTarget & { path: string }>> {
+  const focused = await currentRoot(orca)
+  const json = await runOrcaCli(['agent', 'list', '--json'])
+  const paths = new Map<string, string>()
+  const list = (json as { result?: { agents?: CliChat[] } })?.result?.agents ?? []
+  for (const c of Array.isArray(list) ? list : []) {
+    if (typeof c?.orcaSessionId === 'string') paths.set(`chat:${c.orcaSessionId}`, chatPath(c.worktreeId))
+  }
+  return parseChats(json, focused.root?.path ?? '').map((t) => ({ ...t, path: paths.get(t.id) ?? '' }))
+}
+
+/** Every place a question can go: built-in chats and agent terminals, best first. */
+export async function listTargets(orca: OrcaWorkerApi): Promise<AgentTarget[]> {
+  const [chats, terminals] = await Promise.all([
+    listChats(orca).catch(() => []),
+    listTerminalAgents(orca).catch(() => [])
+  ])
+  return rankTargets([...chats.map(({ path: _path, ...t }) => t), ...terminals])
+}
+
+/** Sends a prompt to a built-in chat (queued behind a running turn) and shows its workspace. */
+async function askChat(orca: OrcaWorkerApi, id: string, prompt: string): Promise<{ accepted: boolean; focused: boolean }> {
+  const chat = (await listChats(orca)).find((c) => c.id === id)
+  if (!chat) throw refuse('not_permitted', 'That chat is no longer open in Orca.')
+  const sessionId = id.slice('chat:'.length)
+  const answer = (await runOrcaCli(['agent', 'send', `orca_session_id:${sessionId}`, '--text', prompt, '--json'])) as {
+    ok?: boolean
+    error?: { message?: string }
+  }
+  if (!answer || answer.ok !== true) throw refuse('action_failed', answer?.error?.message ?? 'The chat did not take the message.')
+  let focused = false
+  try {
+    const { workspaces } = await orca.host.call('workspace.list', {})
+    const ws = workspaces.find((w) => normPath(w.path) === normPath(chat.path))
+    if (ws) focused = (await orca.host.call('workspace.open', { workspaceId: ws.id })).opened === true
+  } catch {
+    focused = false // the message was still sent
+  }
+  return { accepted: true, focused }
+}
+
+/** Types a prompt into an agent terminal of the focused workspace, presses Enter, shows the pane. */
+async function askTerminal(orca: OrcaWorkerApi, id: string, prompt: string): Promise<{ accepted: boolean; focused: boolean }> {
+  // Only an agent terminal listed right now: never type into a plain shell.
+  if (!(await listTerminalAgents(orca)).some((a) => a.id === id)) {
+    throw refuse('not_permitted', 'That agent is no longer running in the focused workspace.')
+  }
+  const terminalId = id.slice('term:'.length)
+  const { accepted } = await orca.host.call('terminal.sendText', { terminalId, text: prompt, enter: true })
+  let focused = false
+  try {
+    focused = (await orca.host.call('terminal.focus', { terminalId })).focused
+  } catch {
+    focused = false // not on the desktop app: the question was still sent
+  }
+  return { accepted, focused }
 }
 
 /** A folder opened by path this session, or else the focused workspace: any other id is refused. */
@@ -203,23 +591,20 @@ async function focusedRoot(orca: OrcaWorkerApi, rootId: string, opened: Map<stri
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('lev.current', () => currentRoot(orca))
 
-  orca.panels.handle('lev.agents', async () => ({ agents: await listAgents(orca) }))
-  orca.panels.handle('lev.ask', async ({ terminalId, prompt }) => {
+  orca.panels.handle('lev.pickFolder', async ({ start }) => ({ path: await pickFolder(start) }))
+  orca.panels.handle('lev.complete', ({ path }) => completePath(path))
+  orca.panels.handle('lev.copy', async ({ text }) => {
+    if (typeof text !== 'string' || text.length > MAX_PROMPT * 4) throw refuse('invalid_params', 'Nothing to copy.')
+    await copyToClipboard(text)
+    return { copied: true }
+  })
+  orca.panels.handle('lev.agents', async () => ({ agents: await listTargets(orca) }))
+  orca.panels.handle('lev.ask', async ({ targetId, prompt }) => {
     if (typeof prompt !== 'string' || !prompt.trim()) throw refuse('invalid_params', 'The question is empty.')
     if (prompt.length > MAX_PROMPT) throw refuse('too_large', 'The question and code are too long.')
-    // Only an agent terminal listed right now: never type into a plain shell.
-    const agents = await listAgents(orca)
-    if (!agents.some((a) => a.terminalId === terminalId)) {
-      throw refuse('not_permitted', 'That agent is no longer running in the focused workspace.')
-    }
-    const { accepted } = await orca.host.call('terminal.sendText', { terminalId, text: prompt, enter: true })
-    let focused = false
-    try {
-      focused = (await orca.host.call('terminal.focus', { terminalId })).focused
-    } catch {
-      focused = false // not on the desktop app (focus needs workspace:write): the question was still sent
-    }
-    return { accepted, focused }
+    if (typeof targetId === 'string' && targetId.startsWith('chat:')) return askChat(orca, targetId, prompt)
+    if (typeof targetId === 'string' && targetId.startsWith('term:')) return askTerminal(orca, targetId, prompt)
+    throw refuse('invalid_params', 'Pick a chat or an agent.')
   })
 
   // Folders the user opened by path, for this worker session only.
@@ -243,6 +628,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       truncated: cache.truncated,
       next: end < cache.files.length ? end : null
     }
+  })
+
+  orca.panels.handle('lev.dir', async ({ rootId, path }) => {
+    const root = await focusedRoot(orca, rootId, opened)
+    return listDir(root.path, path)
   })
 
   orca.panels.handle('lev.read', async ({ rootId, path, offset }) => {

@@ -1,10 +1,11 @@
-# Legacy Encoding Viewer for Orca
+# Encoding Explorer for Orca
 
-A **read-only** viewer for legacy source files in [Orca](https://orca.dev). It reads the raw bytes of a
-file, detects Japanese and Unicode encodings (UTF-8, Shift-JIS, CP932, EUC-JP, UTF-16), lets you pick
-any of 45 encodings by hand, and shows the text with line numbers,
-syntax highlighting and search. A Convert dialog can save a re-encoded copy as a **new file**; the
-original is never written.
+A **read-only** file explorer and viewer for [Orca](https://orca.dev) that reads every file in its real
+encoding. Browse any local folder as a tree, open a file and it is decoded from its raw bytes: Japanese
+and Unicode encodings are detected (UTF-8, Shift-JIS, CP932, EUC-JP, UTF-16/32), any of 45 encodings can
+be picked by hand, and the text is shown with line numbers, syntax highlighting (60+ languages), search
+and go to line. Right-click code to ask an AI chat about it, already decoded. A Convert dialog saves a
+re-encoded copy as a **new file**; the original is never written.
 
 Made for old Japanese Windows sources (`.frm`, `.bas`, `.cls`, `.vbp`, `.sql`, …) saved in
 Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any text file works.
@@ -13,16 +14,16 @@ Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any t
 
 ## Use
 
-1. Open the **Legacy Encoding Viewer** panel (file icon in Orca's right sidebar).
-2. The panel starts on the **workspace focused in Orca** and follows it. To browse **any local folder**, type or paste its path in the top box and press Enter (quotes and `file://` links are fine; a path to one file opens that file). `⌂` goes back to following Orca.
-3. Type in the filter (name or folder, several words allowed) and click a file.
+1. Open the **Encoding Explorer** panel (file icon in Orca's right sidebar).
+2. The panel starts on the **workspace focused in Orca** and follows it. To browse **any local folder**, click **📂** to pick it in the system folder dialog, or type or paste its path in the top box and press Enter (quotes and `file://` links are fine; a path to one file opens that file). `⌂` goes back to following Orca. While typing, a list suggests the folders and files inside (↑/↓, Enter or Tab to pick; a folder goes one level deeper, a file opens).
+3. Files show as a **folder tree** of the folder in the path box (folders first, file counts and sizes on the right; click or →/← to open and close, ⊟ collapses all; going back from a file reveals it). Type in the filter (name or folder, several words allowed) and click a file. Matching folders are suggested under the filter; picking one narrows the list to it.
    `← Files` or `Alt+←` goes back; `↻` reads the file again.
 4. **History (one for the whole plugin):** folders you opened appear as chips under the path box, searches you used as chips under the filter; click to reuse, `×` forgets one, **Clear** forgets all. With an empty filter, **Recent files** from every folder are listed first (a file from another folder switches to it). Kept in the plugin's own local storage: 10 folders, 10 searches, 15 files.
 
 | Action | How |
 |---|---|
 | Change the display encoding | **Encoding** menu (`Auto (…)` is the detected one) |
-| Ask AI about code | Select text (or just point at a line), **right-click → Ask AI…**, type the question, Enter. It is typed into an AI agent (Claude Code, Codex, …) running in an Orca terminal of the focused workspace, Enter is pressed, and that pane is shown. The code goes already decoded, with the file path, lines and encoding. Plain shells are never targeted. **Copy prompt** works anywhere else |
+| Ask AI about code | Select text (or just point at a line), **right-click → Ask AI…**, type the question, Enter. It goes to the **Orca chat** you pick (the open chat of the focused workspace is preselected, sent with `orca agent send`, queued if the chat is busy) or to an AI agent in an Orca terminal, and that workspace or pane is shown. The code goes already decoded, with the file path, lines and encoding. Plain shells are never targeted; with nothing open, Enter copies the prompt |
 | Go to a line | **Line** box or `Ctrl+G`, then Enter: `120`, `120:5`, `-1` (last line), `+10` / `-10` (relative to the selected line) |
 | Change highlighting | **Highlight** menu: 60+ languages, picked automatically from the file name |
 | Search | `Ctrl/Cmd+F`, `Enter`/`F3` next, `Shift+Enter`/`Shift+F3` previous; `Aa` case, `W` whole word, `.*` regex |
@@ -91,18 +92,17 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 - **Read-only.** The worker uses only `readdir`, `stat`, `realpath`, `open('r')` and `read`. It never
   writes, renames or deletes, and makes no network calls. Converted copies are written only through
   Orca's Save dialog, to a new file you pick.
-- **Two kinds of root only.** The focused **local** Orca workspace (checked on every call; SSH workspaces are refused), or a local folder you typed yourself. Typed paths must be absolute, and folders with a hidden segment (`.ssh`, `.git`, ...) are refused. Reads then go by root id, never by path.
-- **Refused:** absolute paths, `..`, anything that resolves outside the workspace through a symlink,
-  any symlink whose real target is hidden or in a dependency folder,
-  hidden files and folders (`.env`, `.git/…`), files over 64 MiB. `node_modules` and `vendor` are skipped.
-- Binary files are detected (NUL bytes outside UTF-16) and not rendered as text.
+- **Two kinds of root only.** The focused **local** Orca workspace (checked on every call; SSH workspaces are refused), or a local folder you typed yourself. Typed paths must be absolute. Reads then go by root id, never by path.
+- **Everything is shown, like Orca's explorer:** hidden files and folders (`.env`, `.git`, `.claude`, ...) and dependency folders (`node_modules`, `vendor`) are in the tree and can be read. The tree loads each folder when you open it, so there is no file limit.
+- **Refused:** absolute paths, `..`, anything that resolves outside the workspace through a symlink, files over 64 MiB.
+- **Binary files** (images, executables, archives, Office files, ...) are listed dimmed with a `binary` tag; opening one (or any file with NUL bytes outside UTF-16) says it cannot be converted instead of showing it.
 - File content is HTML-escaped before display (covered by tests).
 
 **Access:** `trusted-worker` + `workspace:read` + `storage:own` (history, stored locally) + `agent:read` and `terminal:send` (Ask AI: list agents, type the question into one) + `workspace:write` (only to show that agent's pane). Orca asks you to approve this on install.
 
 ## Limits
 
-- The list stops at 50,000 files (sent in pages of 2,000).
+- The search index (the filter) skips `.git`, `node_modules`, `vendor`, `bower_components` and `__pycache__`, and stops at 200,000 files; the tree has no such limit (10,000 entries per folder at most).
 - Lines are virtualized, so a mouse selection copies only the lines on screen.
 - Orca 1.4.304 passes raw bytes to custom editors only for files it treats as binary, which is why this
   is a panel and not an editor that opens from the Explorer.
@@ -111,10 +111,10 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 
 ```sh
 orca plugin types .       # writes .orca/types for tsc
-orca plugin test .        # 60 tests: encoding, convert, tokenizer, search, escape, worker
+orca plugin test .        # 68 tests: encoding, convert, tokenizer, search, escape, worker
 orca plugin validate .
 orca plugin dev load .    # then --approve <fingerprint> as Orca prints it
-orca plugin open local.legacy-encoding-viewer --panel legacy-encoding-viewer
+orca plugin open local.encoding-explorer --panel encoding-explorer
 ```
 
 ## License

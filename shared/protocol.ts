@@ -8,8 +8,21 @@ export type CurrentRoot =
 /** A folder opened by typing its path; `file` is set when the path named one file in it. */
 export type OpenedRoot = { root: { id: string; name: string; path: string }; file: string | null }
 
-/** An AI agent running in a terminal of the focused workspace: where "Ask AI" can send a question. */
-export type AgentTarget = { terminalId: string; title: string; agent: string; state: 'working' | 'blocked' | 'waiting' | 'done' }
+/**
+ * Where "Ask AI" can send a question: one of Orca's built-in chats (`chat:<session id>`) or an AI
+ * agent running in a terminal of the focused workspace (`term:<terminal id>`).
+ */
+export type AgentTarget = {
+  id: string
+  kind: 'chat' | 'terminal'
+  title: string
+  agent: string
+  workspace: string
+  state: 'working' | 'blocked' | 'waiting' | 'done'
+  /** True when it belongs to the workspace focused in Orca. */
+  inFocus: boolean
+  updatedAt: number
+}
 
 declare module 'orca' {
   interface PluginRequests {
@@ -27,14 +40,34 @@ declare module 'orca' {
       input: { rootId: string; offset?: number }
       output: { files: Array<{ path: string; size: number }>; total: number; truncated: boolean; next: number | null }
     }
-    /** AI agents in terminals of the focused workspace, idle ones first. */
+    /** Shows the system's "choose a folder" dialog; `path` is null when it was cancelled. */
+    'lev.pickFolder': {
+      input: { start: string }
+      output: { path: string | null }
+    }
+    /** Folders and files in the folder a typed path points into, for the path box's suggestions. */
+    'lev.complete': {
+      input: { path: string }
+      output: { dir: string; entries: Array<{ name: string; kind: 'dir' | 'file' }> }
+    }
+    /** Puts text on the system clipboard (the panel frame may not use the Clipboard API). */
+    'lev.copy': {
+      input: { text: string }
+      output: { copied: boolean }
+    }
+    /** Built-in chats and agent terminals, those of the focused workspace first. */
     'lev.agents': {
       output: { agents: AgentTarget[] }
     }
-    /** Types a prompt into one of those agents and presses Enter, then shows its pane. */
+    /** Sends a prompt to one of them (Enter is pressed for the user), then shows it. */
     'lev.ask': {
-      input: { terminalId: string; prompt: string }
+      input: { targetId: string; prompt: string }
       output: { accepted: boolean; focused: boolean }
+    }
+    /** One folder of the tree ('' = the root), every entry included, loaded when it is opened. */
+    'lev.dir': {
+      input: { rootId: string; path: string }
+      output: { entries: Array<{ name: string; kind: 'dir' | 'file'; size: number }>; truncated: boolean }
     }
     /** One chunk of a file's raw bytes, base64 encoded. */
     'lev.read': {
