@@ -195,3 +195,110 @@ test('a symlink with a plain name cannot reach hidden files or dependency folder
   await worker.deactivate()
   await fx.done()
 })
+
+test('typed paths: quotes and file:// links are accepted', () => {
+  assert.equal(main.normalizeInput('  "D:\\legacy\\src"  '), 'D:\\legacy\\src')
+  assert.equal(main.normalizeInput('file:///D:/legacy/my%20src'), 'D:/legacy/my src')
+  assert.equal(main.normalizeInput('file:///home/me/x'), '/home/me/x')
+  assert.equal(main.normalizeInput('   '), null)
+  assert.equal(main.normalizeInput(42), null)
+})
+
+test('a folder opened by path is served like the workspace, with the same refusals', async () => {
+  const fx = await fixture()
+  const other = join(fx.outside, 'other')
+  await mkdir(other, { recursive: true })
+  await writeFile(join(other, 'query.sql'), 'SELECT 1;')
+  // The focused workspace is fx.root; the typed folder is a different one.
+  const worker = await mountWorker(main, { host: hostFor(fx.root) })
+  const opened = (await worker.request('lev.open', { path: `"${other}"` })) as {
+    root: { id: string; path: string }
+    file: string | null
+  }
+  assert.equal(opened.file, null)
+  const listed = (await worker.request('lev.list', { rootId: opened.root.id })) as { files: Array<{ path: string }> }
+  assert.deepEqual(listed.files.map((f) => f.path), ['query.sql'])
+  const read = (await worker.request('lev.read', { rootId: opened.root.id, path: 'query.sql', offset: 0 })) as { size: number }
+  assert.equal(read.size, 9)
+  // A path to one file opens its folder and names the file.
+  const byFile = (await worker.request('lev.open', { path: join(fx.root, 'SRC', 'basPublic.BAS') })) as {
+    root: { id: string }
+    file: string | null
+  }
+  assert.equal(byFile.file, 'basPublic.BAS')
+  // Still refused: escaping the folder, hidden files, relative or missing paths, hidden folders.
+  const refusals: Array<() => Promise<unknown>> = [
+    () => worker.request('lev.read', { rootId: opened.root.id, path: '../secret.txt', offset: 0 }),
+    () => worker.request('lev.open', { path: 'relative/path' }),
+    () => worker.request('lev.open', { path: join(fx.outside, 'missing') }),
+    () => worker.request('lev.open', { path: join(fx.root, '.git') }),
+    () => worker.request('lev.open', { path: join(fx.root, '.env') }),
+    () => worker.request('lev.list', { rootId: `dir:${fx.outside}` })
+  ]
+  for (const call of refusals) {
+    let refused = false
+    try {
+      await call()
+    } catch {
+      refused = true
+    }
+    assert.ok(refused, 'must be refused')
+  }
+  await worker.deactivate()
+  await fx.done()
+})
+
+const hostWithAgents = (root: string) =>
+  mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [{ id: 'w1', kind: 'folder', name: 'legacy-app', path: root, branch: null, hostId: null }],
+        truncated: false
+      },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: '',
+        displayName: 'legacy-app',
+        terminals: [{ id: 't-shell' }, { id: 't-busy' }, { id: 't-idle' }]
+      },
+      'agents.list': {
+        agents: [
+          { terminalId: 't-busy', title: 'refactor', agent: 'codex', state: 'working', stateStartedAt: 300 },
+          { terminalId: 't-idle', title: 'chat', agent: 'claude', state: 'done', stateStartedAt: 100 },
+          { terminalId: null, title: 'gone', agent: 'claude', state: 'done', stateStartedAt: 400 }
+        ]
+      },
+      'terminal.sendText': { accepted: true },
+      'terminal.focus': { focused: true }
+    }
+  })
+
+test('Ask AI lists agent terminals only, idle first, and types the prompt with Enter', async () => {
+  const fx = await fixture()
+  const host = hostWithAgents(fx.root)
+  const worker = await mountWorker(main, { host })
+  const { agents } = (await worker.request('lev.agents')) as { agents: Array<{ terminalId: string }> }
+  assert.deepEqual(agents.map((a) => a.terminalId), ['t-idle', 't-busy'])
+  const answer = await worker.request('lev.ask', { terminalId: 't-idle', prompt: 'Why?\n```\nx = 1\n```' })
+  assert.deepEqual(host.refusals, [])
+  assert.deepEqual(answer, { accepted: true, focused: true })
+  assert.deepEqual(host.callsOf('terminal.sendText'), [{ terminalId: 't-idle', text: 'Why?\n```\nx = 1\n```', enter: true }])
+  // A plain shell, an unknown terminal or an empty prompt is refused, and nothing more is typed.
+  for (const params of [
+    { terminalId: 't-shell', prompt: 'rm -rf /' },
+    { terminalId: 'nope', prompt: 'x' },
+    { terminalId: 't-idle', prompt: '   ' },
+    { terminalId: 't-idle', prompt: 'x'.repeat(main.MAX_PROMPT + 1) }
+  ]) {
+    let refused = false
+    try {
+      await worker.request('lev.ask', params)
+    } catch {
+      refused = true
+    }
+    assert.ok(refused, `should refuse ${params.terminalId}`)
+  }
+  assert.equal(host.callsOf('terminal.sendText').length, 1)
+  await worker.deactivate()
+  await fx.done()
+})

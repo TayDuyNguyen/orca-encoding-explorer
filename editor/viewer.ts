@@ -28,7 +28,7 @@ import {
   type Language,
   type Mark
 } from './highlight'
-import { findMatches, type Match, type SearchOptions } from './search'
+import { findMatches, type Match, type SearchOptions, parseLineTarget } from './search'
 import { EOL_MODES, TARGETS, convertText, targetLabel, type ConvertResult, type EolMode, type TargetId } from './convert'
 
 const LINE_HEIGHT = 20
@@ -70,6 +70,8 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px s
   background: var(--orca-muted, #333); color: var(--orca-muted-foreground, #ccc);
 }
 .search { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.goto { width: 110px; }
+.goto[aria-invalid="true"] { border-color: var(--orca-destructive, #c33); }
 .count { min-width: 64px; text-align: right; color: var(--orca-muted-foreground, #aaa); font-variant-numeric: tabular-nums; }
 .notice {
   padding: 4px 10px; font-size: 12px;
@@ -111,6 +113,15 @@ html.light .t-com { color: #008000; } html.light .t-num { color: #098658; }
 html.light .t-sec { color: #af00db; } html.light .t-key { color: #001080; } html.light .t-op { color: #333; }
 .empty { padding: 24px; color: var(--orca-muted-foreground, #aaa); }
 .convert-btn { font-weight: 600; }
+.ctx-menu {
+  position: fixed; z-index: 20; min-width: 180px; padding: 4px; display: grid;
+  background: var(--orca-popover, #252526); color: var(--orca-popover-foreground, #e6e6e6);
+  border: 1px solid var(--orca-border, #444); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
+}
+.ctx-menu[hidden] { display: none; }
+.ctx-menu button { height: 26px; border: 0; border-radius: 4px; background: none; text-align: left; padding: 0 10px; }
+.ctx-menu button:hover, .ctx-menu button:focus-visible { background: var(--orca-accent, #094771); color: var(--orca-accent-foreground, #fff); outline: none; }
+.ctx-menu .hint { padding: 2px 10px 4px; font-size: 11px; color: var(--orca-muted-foreground, #aaa); }
 .overlay {
   position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-start; justify-content: center;
   padding-top: 48px; background: rgba(0, 0, 0, .45);
@@ -178,6 +189,14 @@ const toggle = (label: string, title: string): HTMLButtonElement => {
   })
   return b
 }
+const lineInput = el('input', {
+  type: 'text',
+  className: 'goto',
+  inputMode: 'numeric',
+  placeholder: 'Line (Ctrl+G)',
+  title: 'Go to line (Ctrl+G): 120, -1 = last line, +10 / -10 = relative to the selected line',
+  spellcheck: false
+})
 const caseBtn = toggle('Aa', 'Match case')
 const wordBtn = toggle('W', 'Whole word')
 const regexBtn = toggle('.*', 'Regular expression')
@@ -229,7 +248,7 @@ export const viewerRoot = el(
       el('label', {}, 'Encoding', encSelect),
       el('label', {}, 'Highlight', langSelect),
       convertBtn,
-      el('div', { className: 'search' }, query, caseBtn, wordBtn, regexBtn, count, prevBtn, nextBtn)
+      el('div', { className: 'search' }, lineInput, query, caseBtn, wordBtn, regexBtn, count, prevBtn, nextBtn)
     ),
     notice,
     view,
@@ -463,6 +482,26 @@ query.addEventListener('keydown', (e) => {
     view.focus()
   }
 })
+lineInput.addEventListener('input', () => lineInput.removeAttribute('aria-invalid'))
+lineInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    lineInput.removeAttribute('aria-invalid')
+    view.focus()
+  } else if (e.key === 'Enter') {
+    e.preventDefault()
+    if (!state) return
+    const index = parseLineTarget(lineInput.value, state.lines.length, state.selected)
+    if (index === null) {
+      lineInput.setAttribute('aria-invalid', 'true')
+      return
+    }
+    lineInput.removeAttribute('aria-invalid')
+    jumpToLine(index)
+    view.focus()
+  }
+})
 prevBtn.addEventListener('click', () => step(-1))
 nextBtn.addEventListener('click', () => step(1))
 
@@ -478,6 +517,10 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.shiftKey && e.key.toLowerCase() === 'e') {
     e.preventDefault()
     openDialog()
+  } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'g') {
+    e.preventDefault()
+    lineInput.focus()
+    lineInput.select()
   } else if (mod && e.key.toLowerCase() === 'f') {
     e.preventDefault()
     query.focus()
@@ -499,6 +542,129 @@ inner.addEventListener('click', (e) => {
   render()
   updateStatus()
 })
+
+// ---------------------------------------------------------------------------------------------
+// Right-click: ask an AI agent about the selected text, or the line under the pointer
+// ---------------------------------------------------------------------------------------------
+/** What the user pointed at: 0-based inclusive line range and its exact text. */
+export type CodeContext = {
+  startLine: number
+  endLine: number
+  text: string
+  /** True when the text is a selection; false when it is the whole line under the pointer. */
+  selection: boolean
+  fileName: string | null
+  encoding: string
+  language: string
+}
+
+let askHandler: ((context: CodeContext) => void) | null = null
+/** Lets the host page offer "Ask AI…" in the right-click menu; null removes the entry. */
+export function onAsk(handler: ((context: CodeContext) => void) | null): void {
+  askHandler = handler
+}
+
+/** Offset of a DOM boundary inside a row's code text (marks and tokens are only wrappers). */
+function codeOffset(code: Element, node: Node, offset: number): number {
+  const range = document.createRange()
+  range.setStart(code, 0)
+  range.setEnd(node, offset)
+  return range.toString().length
+}
+
+function rowOf(node: Node | null): HTMLElement | null {
+  const elNode = node instanceof Element ? node : node?.parentElement ?? null
+  const row = elNode?.closest('.row') as HTMLElement | null
+  return row && inner.contains(row) ? row : null
+}
+
+/** The current selection mapped back to the decoded lines, or null when nothing is selected here. */
+function selectionContext(): { startLine: number; endLine: number; text: string } | null {
+  const sel = window.getSelection()
+  if (!state || !sel || sel.rangeCount === 0 || sel.isCollapsed) return null
+  const range = sel.getRangeAt(0)
+  const startRow = rowOf(range.startContainer)
+  const endRow = rowOf(range.endContainer)
+  if (!startRow || !endRow) return null
+  const startCode = startRow.querySelector('.code')
+  const endCode = endRow.querySelector('.code')
+  const a = Number(startRow.dataset.line)
+  const b = Number(endRow.dataset.line)
+  const startCol = startCode?.contains(range.startContainer) ? codeOffset(startCode, range.startContainer, range.startOffset) : 0
+  const endCol = endCode?.contains(range.endContainer)
+    ? codeOffset(endCode, range.endContainer, range.endOffset)
+    : state.lines[b].length
+  const parts = state.lines.slice(a, b + 1)
+  if (parts.length === 0) return null
+  parts[parts.length - 1] = parts[parts.length - 1].slice(0, endCol)
+  parts[0] = parts[0].slice(startCol)
+  const text = parts.join('\n')
+  return text.trim() ? { startLine: a, endLine: b, text } : null
+}
+
+const askItem = el('button', { type: 'button', textContent: 'Ask AI…' })
+const copyItem = el('button', { type: 'button', textContent: 'Copy' })
+const menuHint = el('div', { className: 'hint' })
+const ctxMenu = el('div', { className: 'ctx-menu', hidden: true }, menuHint, askItem, copyItem)
+ctxMenu.setAttribute('role', 'menu')
+document.body.append(ctxMenu)
+let pending: CodeContext | null = null
+
+function closeMenu(): void {
+  ctxMenu.hidden = true
+}
+
+view.addEventListener('contextmenu', (e) => {
+  if (!state) return
+  const picked = selectionContext()
+  let context: { startLine: number; endLine: number; text: string } | null = picked
+  if (!context) {
+    const row = rowOf(e.target as Node)
+    if (!row) return
+    const line = Number(row.dataset.line)
+    context = { startLine: line, endLine: line, text: state.lines[line] }
+    state.selected = line
+    render()
+    updateStatus()
+  }
+  e.preventDefault()
+  pending = {
+    ...context,
+    selection: picked !== null,
+    fileName: currentName,
+    encoding: encodingLabel(state.encoding),
+    language: state.language
+  }
+  menuHint.textContent =
+    context.startLine === context.endLine ? `Line ${context.startLine + 1}` : `Lines ${context.startLine + 1}–${context.endLine + 1}`
+  askItem.hidden = askHandler === null
+  ctxMenu.hidden = false
+  // Keep the menu inside the window.
+  const { innerWidth, innerHeight } = window
+  const rect = ctxMenu.getBoundingClientRect()
+  ctxMenu.style.left = `${Math.min(e.clientX, innerWidth - rect.width - 4)}px`
+  ctxMenu.style.top = `${Math.min(e.clientY, innerHeight - rect.height - 4)}px`
+  ;(askItem.hidden ? copyItem : askItem).focus()
+})
+askItem.addEventListener('click', () => {
+  closeMenu()
+  if (pending && askHandler) askHandler(pending)
+})
+copyItem.addEventListener('click', () => {
+  closeMenu()
+  if (pending) void navigator.clipboard?.writeText(pending.text).catch(() => undefined)
+})
+document.addEventListener('mousedown', (e) => {
+  if (!ctxMenu.hidden && !ctxMenu.contains(e.target as Node)) closeMenu()
+})
+ctxMenu.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    closeMenu()
+    view.focus()
+  }
+})
+view.addEventListener('scroll', closeMenu, { passive: true })
 
 // ---------------------------------------------------------------------------------------------
 // Status + notices

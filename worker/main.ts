@@ -3,14 +3,15 @@
  * reads their raw bytes. READ-ONLY: it only uses readdir / stat / realpath / open('r') / read; it
  * never writes, renames or deletes, and it never opens the network.
  *
- * Only the workspace focused in Orca is served: the panel names it by id, never by path, and the
- * worker checks on every call that it is still the focused local workspace. It refuses any file
- * that resolves outside it (`..`, absolute paths, symlinks) or does not have a viewer extension.
+ * Two kinds of root are served: the workspace focused in Orca (checked on every call), and a local
+ * folder the user typed into the panel (`lev.open`), registered under an id for this session. The
+ * panel names a root by id. Inside a root the worker refuses any file that resolves outside it
+ * (`..`, absolute paths, symlinks) and every hidden file or folder (`.env`, `.git`, ...).
  */
 import { open, readdir, realpath, stat } from 'node:fs/promises'
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { CurrentRoot } from '../shared/protocol'
+import type { AgentTarget, CurrentRoot, OpenedRoot } from '../shared/protocol'
 
 /** Directories that never hold sources worth browsing, and can be huge. */
 const SKIP_DIRS = new Set(['node_modules', 'vendor', 'bower_components', '__pycache__', '.git'])
@@ -116,6 +117,67 @@ export async function readChunk(file: string, offset: number): Promise<{ size: n
   }
 }
 
+/**
+ * Turns what the user typed or pasted into a path: trims it, drops surrounding quotes (Windows
+ * "Copy as path") and accepts file:// links. Returns null when nothing usable is left.
+ */
+export function normalizeInput(input: unknown): string | null {
+  if (typeof input !== 'string') return null
+  let p = input.trim().replace(/^(["'])(.*)\1$/, '$2').trim()
+  if (/^file:\/\//i.test(p)) {
+    try {
+      p = decodeURIComponent(p.replace(/^file:\/\/(localhost)?/i, ''))
+    } catch {
+      return null
+    }
+    if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1) // file:///D:/x -> D:/x
+  }
+  if (!p || p.includes('\0') || p.length > 4096) return null
+  return p
+}
+
+/** Hidden segments anywhere in an absolute path (a typed folder may not be inside .ssh or .git). */
+function hasHiddenSegment(absolute: string): boolean {
+  return absolute.split(/[\\/]/).some((part) => part.startsWith('.') && part !== '.' && part !== '..')
+}
+
+/**
+ * Resolves a typed folder (or file) path to a root. A file opens its folder and names the file,
+ * so a pasted path to one file lands straight in the viewer.
+ */
+export async function openPath(input: unknown): Promise<OpenedRoot> {
+  const p = normalizeInput(input)
+  if (!p || !isAbsolute(p)) throw refuse('invalid_params', 'Type a full path, for example D:/legacy/src or /home/me/project.')
+  let real: string
+  try {
+    real = await realpath(resolve(p))
+  } catch {
+    throw refuse('invalid_params', 'Folder or file not found.')
+  }
+  if (hasHiddenSegment(real)) throw refuse('not_permitted', 'Hidden folders are not opened.')
+  const info = await stat(real)
+  const folder = info.isDirectory() ? real : dirname(real)
+  const file = info.isFile() ? basename(real) : null
+  return { root: { id: `dir:${folder}`, name: basename(folder) || folder, path: folder }, file }
+}
+
+/** Longest prompt typed into an agent. */
+export const MAX_PROMPT = 16000
+
+/**
+ * AI agents running in terminals of the focused workspace, the idle ones (waiting for input or
+ * done) first, newest state first. Plain shells are never listed, so a question is never run
+ * as a shell command.
+ */
+export async function listAgents(orca: OrcaWorkerApi): Promise<AgentTarget[]> {
+  const { agents } = await orca.host.call('agents.list', {})
+  const busy = (state: AgentTarget['state']): number => (state === 'working' ? 1 : 0)
+  return agents
+    .filter((a): a is typeof a & { terminalId: string } => typeof a.terminalId === 'string' && a.terminalId !== '')
+    .sort((a, b) => busy(a.state) - busy(b.state) || b.stateStartedAt - a.stateStartedAt)
+    .map((a) => ({ terminalId: a.terminalId, title: a.title ?? '', agent: a.agent ?? 'agent', state: a.state }))
+}
+
 /** The workspace focused in Orca, when it is a local one. */
 async function currentRoot(orca: OrcaWorkerApi): Promise<CurrentRoot> {
   const context = await orca.host.call('workspace.readContext', {})
@@ -127,8 +189,10 @@ async function currentRoot(orca: OrcaWorkerApi): Promise<CurrentRoot> {
   return { root: { id: focused.id, name: focused.name, path: focused.path } }
 }
 
-/** Only the focused workspace may be listed or read: any other id is refused. */
-async function focusedRoot(orca: OrcaWorkerApi, rootId: string): Promise<Root> {
+/** A folder opened by path this session, or else the focused workspace: any other id is refused. */
+async function focusedRoot(orca: OrcaWorkerApi, rootId: string, opened: Map<string, Root>): Promise<Root> {
+  const typed = typeof rootId === 'string' ? opened.get(rootId) : undefined
+  if (typed) return typed
   const { root } = await currentRoot(orca)
   if (!root || root.id !== rootId) {
     throw refuse('not_permitted', 'Only the workspace focused in Orca can be read. Reopen the panel.')
@@ -139,10 +203,37 @@ async function focusedRoot(orca: OrcaWorkerApi, rootId: string): Promise<Root> {
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('lev.current', () => currentRoot(orca))
 
+  orca.panels.handle('lev.agents', async () => ({ agents: await listAgents(orca) }))
+  orca.panels.handle('lev.ask', async ({ terminalId, prompt }) => {
+    if (typeof prompt !== 'string' || !prompt.trim()) throw refuse('invalid_params', 'The question is empty.')
+    if (prompt.length > MAX_PROMPT) throw refuse('too_large', 'The question and code are too long.')
+    // Only an agent terminal listed right now: never type into a plain shell.
+    const agents = await listAgents(orca)
+    if (!agents.some((a) => a.terminalId === terminalId)) {
+      throw refuse('not_permitted', 'That agent is no longer running in the focused workspace.')
+    }
+    const { accepted } = await orca.host.call('terminal.sendText', { terminalId, text: prompt, enter: true })
+    let focused = false
+    try {
+      focused = (await orca.host.call('terminal.focus', { terminalId })).focused
+    } catch {
+      focused = false // not on the desktop app (focus needs workspace:write): the question was still sent
+    }
+    return { accepted, focused }
+  })
+
+  // Folders the user opened by path, for this worker session only.
+  const opened = new Map<string, Root>()
+  orca.panels.handle('lev.open', async ({ path }) => {
+    const result = await openPath(path)
+    opened.set(result.root.id, result.root)
+    return result
+  })
+
   // The scan runs once per listing (offset 0); later pages come from this cache.
   let cache: { rootId: string; files: Array<{ path: string; size: number }>; truncated: boolean } | null = null
   orca.panels.handle('lev.list', async ({ rootId, offset }) => {
-    const root = await focusedRoot(orca, rootId)
+    const root = await focusedRoot(orca, rootId, opened)
     const start = Math.max(0, Math.floor(Number(offset) || 0))
     if (start === 0 || !cache || cache.rootId !== root.id) cache = { rootId: root.id, ...(await listFiles(root.path)) }
     const end = Math.min(start + PAGE, cache.files.length)
@@ -155,7 +246,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('lev.read', async ({ rootId, path, offset }) => {
-    const root = await focusedRoot(orca, rootId)
+    const root = await focusedRoot(orca, rootId, opened)
     return readChunk(await safeFile(root.path, path), offset)
   })
 }

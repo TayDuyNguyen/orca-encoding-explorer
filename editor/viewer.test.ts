@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { decode, detectEncoding, hexOf, lineByteRanges, splitLines } from './encoding'
 import { renderLine, tokenizeLine, lineStates } from './highlight'
-import { findMatches } from './search'
+import { findMatches, parseLineTarget } from './search'
 
 const b = (...xs: number[]): Uint8Array => new Uint8Array(xs)
 const ascii = (s: string): number[] => [...s].map((c) => c.charCodeAt(0))
@@ -136,4 +136,17 @@ test('marks wrap matches inside tokens', () => {
   const line = 'Dim Name'
   const html = renderLine(line, tokenizeLine(line, 'basic'), [{ start: 4, end: 8, current: true }])
   assert.match(html, /<mark class="hit current">Name<\/mark>/)
+})
+
+test('go to line: absolute, clamped, relative and invalid', () => {
+  assert.equal(parseLineTarget('120', 500), 119)
+  assert.equal(parseLineTarget(' 7:3 ', 500), 6)
+  assert.equal(parseLineTarget('0', 500), 0)
+  assert.equal(parseLineTarget('9999', 500), 499)
+  assert.equal(parseLineTarget('-1', 500), 499)
+  assert.equal(parseLineTarget('+10', 500, 20), 30)
+  assert.equal(parseLineTarget('-30', 500, 20), 0)
+  assert.equal(parseLineTarget('abc', 500), null)
+  assert.equal(parseLineTarget('', 500), null)
+  assert.equal(parseLineTarget('5', 0), null)
 })

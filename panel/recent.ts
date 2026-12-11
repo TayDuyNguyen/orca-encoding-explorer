@@ -1,0 +1,109 @@
+/**
+ * Recent searches, folders and opened files, shared by every workspace and folder (one history for
+ * the whole plugin). Pure list logic plus a small store that keeps them in the plugin's own storage
+ * (`storage:own`, local to this machine) and falls back to memory when storage is not available.
+ */
+
+export const MAX_TERMS = 10
+export const MAX_FOLDERS = 10
+export const MAX_FILES = 15
+export const STORAGE_KEY = 'recent'
+
+/** A file is remembered with the folder it was opened from, so it can be reopened from anywhere. */
+export type RecentFile = { root: string; path: string }
+export type Recent = { terms: string[]; folders: string[]; files: RecentFile[] }
+
+export const emptyRecent = (): Recent => ({ terms: [], folders: [], files: [] })
+
+/** Puts `item` first, drops an older copy (case-insensitive when asked) and keeps at most `max`. */
+export function pushRecent(list: readonly string[], item: string, max: number, caseInsensitive = false): string[] {
+  const value = item.trim()
+  if (!value) return [...list]
+  const same = (x: string): boolean => (caseInsensitive ? x.toLowerCase() === value.toLowerCase() : x === value)
+  return [value, ...list.filter((x) => !same(x))].slice(0, max)
+}
+
+export function removeRecent(list: readonly string[], item: string): string[] {
+  return list.filter((x) => x !== item)
+}
+
+const sameFile = (a: RecentFile, b: RecentFile): boolean => a.root === b.root && a.path === b.path
+
+export function pushRecentFile(list: readonly RecentFile[], item: RecentFile, max = MAX_FILES): RecentFile[] {
+  if (!item.root || !item.path) return [...list]
+  return [item, ...list.filter((x) => !sameFile(x, item))].slice(0, max)
+}
+
+/** Reads a stored value defensively: anything malformed is dropped. */
+export function parseRecent(value: unknown): Recent {
+  const ok = (x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 1024
+  const strings = (v: unknown, max: number): string[] => (Array.isArray(v) ? v.filter(ok).slice(0, max) : [])
+  if (!value || typeof value !== 'object') return emptyRecent()
+  const o = value as { terms?: unknown; folders?: unknown; files?: unknown }
+  const files = Array.isArray(o.files)
+    ? o.files
+        .filter((f): f is RecentFile => !!f && typeof f === 'object' && ok((f as RecentFile).root) && ok((f as RecentFile).path))
+        .map((f) => ({ root: f.root, path: f.path }))
+        .slice(0, MAX_FILES)
+    : []
+  return { terms: strings(o.terms, MAX_TERMS), folders: strings(o.folders, MAX_FOLDERS), files }
+}
+
+type Store = {
+  get(key: string): Promise<unknown>
+  set(key: string, value: Recent): Promise<void>
+}
+
+/** One history for the whole plugin; saves after every change. */
+export class RecentStore {
+  current: Recent = emptyRecent()
+
+  constructor(private readonly store: Store | null) {}
+
+  async load(): Promise<Recent> {
+    let value: unknown = null
+    if (this.store) {
+      try {
+        value = await this.store.get(STORAGE_KEY)
+      } catch {
+        value = null // no storage permission or store unavailable: memory only
+      }
+    }
+    // Keep what this session already recorded when the store has nothing (or is unavailable).
+    if (value !== null && value !== undefined) this.current = parseRecent(value)
+    return this.current
+  }
+
+  addTerm(term: string): void {
+    this.save({ ...this.current, terms: pushRecent(this.current.terms, term, MAX_TERMS, true) })
+  }
+
+  addFolder(path: string): void {
+    this.save({ ...this.current, folders: pushRecent(this.current.folders, path, MAX_FOLDERS, true) })
+  }
+
+  addFile(root: string, path: string): void {
+    this.save({ ...this.current, files: pushRecentFile(this.current.files, { root, path }) })
+  }
+
+  removeTerm(term: string): void {
+    this.save({ ...this.current, terms: removeRecent(this.current.terms, term) })
+  }
+
+  removeFolder(path: string): void {
+    this.save({ ...this.current, folders: removeRecent(this.current.folders, path) })
+  }
+
+  removeFile(root: string, path: string): void {
+    this.save({ ...this.current, files: this.current.files.filter((f) => !sameFile(f, { root, path })) })
+  }
+
+  clear(): void {
+    this.save(emptyRecent())
+  }
+
+  private save(next: Recent): void {
+    this.current = next
+    this.store?.set(STORAGE_KEY, next).catch(() => undefined)
+  }
+}

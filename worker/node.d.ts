@@ -2,7 +2,7 @@
 // an npm install. Orca runs the worker in Node, where these modules exist.
 declare module 'node:fs/promises' {
   export type Dirent = { name: string; isDirectory(): boolean; isFile(): boolean }
-  export type Stats = { size: number; isFile(): boolean }
+  export type Stats = { size: number; isFile(): boolean; isDirectory(): boolean }
   export type FileHandle = {
     read(buffer: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>
     close(): Promise<void>
@@ -26,6 +26,8 @@ declare module 'node:path' {
   export function relative(from: string, to: string): string
   export function extname(path: string): string
   export function isAbsolute(path: string): boolean
+  export function basename(path: string): string
+  export function dirname(path: string): string
 }
 
 declare module 'node:os' {

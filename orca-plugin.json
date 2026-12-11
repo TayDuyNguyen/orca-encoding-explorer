@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "legacy-encoding-viewer",
   "name": "Legacy Encoding Viewer",
-  "version": "1.0.0",
-  "description": "Read-only viewer for source files in the focused workspace: reads raw bytes, decodes 45 encodings (UTF-8/16/32, Shift-JIS, CP932, EUC-JP, GBK, GB18030, Big5, EUC-KR, Windows-125x, ISO-8859-x and more), highlights 60+ languages, searches, and converts a file to a new one. Never writes the original.",
+  "version": "1.2.0",
+  "description": "Read-only viewer for files in the focused workspace or any local folder: reads raw bytes, decodes 45 encodings (UTF-8/16/32, Shift-JIS, CP932, EUC-JP, GBK, GB18030, Big5, EUC-KR, Windows-125x, ISO-8859-x and more), highlights 60+ languages, searches, and converts a file to a new one. Never writes the original.",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.291"
@@ -15,6 +15,18 @@
   "capabilities": [
     {
       "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "workspace:write"
     }
   ],
   "contributes": {

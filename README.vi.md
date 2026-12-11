@@ -5,9 +5,12 @@ Một viewer **chỉ đọc** cho Orca. Plugin đọc raw bytes của file ngu�
 ## Cách mở
 
 Mở panel **Legacy Encoding Viewer** (biểu tượng 📄 trên thanh bên phải của Orca), sau đó:
-1. Panel tự dùng **workspace đang mở (focus) trong Orca**. Không có ô chọn workspace; đổi workspace trong Orca thì danh sách tự nạp lại theo workspace mới.
+1. Panel mở theo **workspace đang focus trong Orca** và tự đổi theo. Muốn xem **thư mục bất kỳ trên máy**: gõ/dán đường dẫn vào ô trên cùng rồi Enter (chấp nhận dấu ngoặc kép và link `file://`; dán đường dẫn một file thì mở luôn file đó). Nút `⌂` để quay lại theo workspace của Orca.
 2. Gõ vào ô lọc để tìm theo tên file hoặc thư mục.
 3. Bấm vào file để mở. Nút `← Files` hoặc `Alt+←` để quay lại danh sách; nút `↻` để đọc lại file từ đĩa.
+4. **Lịch sử (chung toàn plugin):** thư mục đã mở là chip dưới ô đường dẫn, từ khoá đã dùng là chip dưới ô lọc; bấm để dùng lại, `×` xoá một mục, **Clear** xoá hết. Ô lọc trống thì **Recent files** của mọi thư mục hiện trên cùng (file ở thư mục khác sẽ tự chuyển sang thư mục đó). Lưu trong storage cục bộ của plugin: 10 thư mục, 10 từ khoá, 15 file.
+5. **Đến dòng:** ô **Line** hoặc `Ctrl+G` rồi Enter: `120`, `120:5`, `-1` (dòng cuối), `+10` / `-10` (tính từ dòng đang chọn).
+6. **Hỏi AI:** bôi đen đoạn code (hoặc chỉ trỏ vào một dòng), **chuột phải → Ask AI…**, gõ câu hỏi, Enter. Câu hỏi kèm code (đã giải mã, kèm đường dẫn, số dòng, encoding) được gõ vào agent AI (Claude Code, Codex…) đang chạy trong terminal Orca của workspace đang focus, tự nhấn Enter và chuyển sang khung đó. Không bao giờ gõ vào terminal shell thường. Nút **Copy prompt** để dán sang chỗ khác.
 
 **Vì sao là panel mà không phải custom editor?** Orca 1.4.304 chỉ đưa raw bytes cho custom editor (`contentKind: "bytes"`) khi file bị coi là **nhị phân**; file `.frm` Shift-JIS bị coi là text và đọc theo UTF-8. Vì vậy panel dùng **worker** (Node) đọc raw bytes bằng `fs`.
 
@@ -16,13 +19,13 @@ Mở panel **Legacy Encoding Viewer** (biểu tượng 📄 trên thanh bên ph�
 | Loại file | **Mọi file** (tô màu riêng cho `.frm .bas .cls .ctl` · `.vbp .ini` · `.sql`, còn lại là Plain; file nhị phân chỉ báo, không hiển thị) |
 | Encoding | **45 loại**, chia nhóm: Unicode (UTF-8, UTF-16 LE/BE, UTF-32 LE/BE) · Nhật (Shift-JIS strict, CP932, EUC-JP, ISO-2022-JP) · Trung (GBK, GB18030, Big5) · Hàn (EUC-KR) · Tây Âu, Trung Âu, Kirin, Hy Lạp, Thổ, Do Thái, Ả Rập, Thái, Việt (Windows-125x, ISO-8859-x, KOI8, Mac) · DOS (CP437, IBM866) · ISO-8859-1 strict, US-ASCII, x-user-defined. Tự nhận diện: Unicode và tiếng Nhật, không khớp loại nào thì **mặc định UTF-8**; loại khác chọn tay. Convert đề xuất đích **UTF-8** |
 | Tô màu | **60+ ngôn ngữ** (Web, họ C, script, functional, legacy như COBOL/Fortran/Pascal/RPG/JCL, cấu hình, Markdown, Diff…), tự chọn theo đuôi hoặc tên file (`Dockerfile`, `Makefile`) |
-| Quyền | `trusted-worker` + `workspace:read` (danh sách workspace và đường dẫn). Không có storage, terminal hay network |
+| Quyền | `trusted-worker` + `workspace:read` (danh sách workspace và đường dẫn) + `storage:own` (lịch sử, cục bộ) + `agent:read`, `terminal:send` (Hỏi AI: liệt kê agent, gõ câu hỏi) + `workspace:write` (chỉ để chuyển sang khung agent). Không có network |
 | Orca | `>= 1.4.291`, đã thử trên 1.4.304 |
 
 ## Bảo mật của worker (`worker/main.ts`)
 
 - **Chỉ đọc.** Worker chỉ dùng `readdir`, `stat`, `realpath`, `open('r')` và `read`. Không có lệnh ghi, đổi tên, xoá hay truy cập mạng.
-- **Chỉ phục vụ workspace đang focus.** Panel chỉ gửi id, không gửi đường dẫn. Mỗi lần nhận yêu cầu, worker kiểm tra lại id đó có đúng là workspace đang focus (local) không; workspace khác hoặc qua SSH đều bị từ chối.
+- **Chỉ 2 loại gốc.** Workspace local đang focus trong Orca (kiểm tra lại mỗi lần gọi, SSH bị từ chối), hoặc thư mục local do chính bạn gõ đường dẫn. Đường dẫn phải tuyệt đối, thư mục có đoạn ẩn (`.ssh`, `.git`…) bị từ chối. Sau đó panel chỉ gửi id, không gửi đường dẫn.
 - **Từ chối:**
   - đường dẫn tuyệt đối, đường dẫn có `..`;
   - file mà sau khi theo symlink lại nằm ngoài workspace;
@@ -90,7 +93,7 @@ Mọi bộ mã hoá được dựng bằng cách đảo ngược bộ giải mã
 ## Phát triển
 
 ```sh
-orca plugin test .        # 49 test: encoding, convert, tokenizer, search, escape, worker (kể cả chặn đường dẫn)
+orca plugin test .        # 60 test: encoding, convert, tokenizer, search, escape, worker (kể cả chặn đường dẫn)
 orca plugin validate .
 orca plugin check .
 orca plugin dev load .    # cần --approve <fingerprint> do Orca in ra

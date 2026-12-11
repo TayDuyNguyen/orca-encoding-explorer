@@ -14,13 +14,16 @@ Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any t
 ## Use
 
 1. Open the **Legacy Encoding Viewer** panel (file icon in Orca's right sidebar).
-2. The panel shows the **workspace focused in Orca**; switch workspace in Orca and the list follows.
+2. The panel starts on the **workspace focused in Orca** and follows it. To browse **any local folder**, type or paste its path in the top box and press Enter (quotes and `file://` links are fine; a path to one file opens that file). `⌂` goes back to following Orca.
 3. Type in the filter (name or folder, several words allowed) and click a file.
    `← Files` or `Alt+←` goes back; `↻` reads the file again.
+4. **History (one for the whole plugin):** folders you opened appear as chips under the path box, searches you used as chips under the filter; click to reuse, `×` forgets one, **Clear** forgets all. With an empty filter, **Recent files** from every folder are listed first (a file from another folder switches to it). Kept in the plugin's own local storage: 10 folders, 10 searches, 15 files.
 
 | Action | How |
 |---|---|
 | Change the display encoding | **Encoding** menu (`Auto (…)` is the detected one) |
+| Ask AI about code | Select text (or just point at a line), **right-click → Ask AI…**, type the question, Enter. It is typed into an AI agent (Claude Code, Codex, …) running in an Orca terminal of the focused workspace, Enter is pressed, and that pane is shown. The code goes already decoded, with the file path, lines and encoding. Plain shells are never targeted. **Copy prompt** works anywhere else |
+| Go to a line | **Line** box or `Ctrl+G`, then Enter: `120`, `120:5`, `-1` (last line), `+10` / `-10` (relative to the selected line) |
 | Change highlighting | **Highlight** menu: 60+ languages, picked automatically from the file name |
 | Search | `Ctrl/Cmd+F`, `Enter`/`F3` next, `Shift+Enter`/`Shift+F3` previous; `Aa` case, `W` whole word, `.*` regex |
 | Raw bytes of a line | Click its line number: offset and hex appear at the bottom |
@@ -88,15 +91,14 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 - **Read-only.** The worker uses only `readdir`, `stat`, `realpath`, `open('r')` and `read`. It never
   writes, renames or deletes, and makes no network calls. Converted copies are written only through
   Orca's Save dialog, to a new file you pick.
-- **Focused workspace only.** The panel sends a workspace id, never a path; the worker checks on every
-  call that it is the focused **local** workspace (SSH workspaces are refused).
+- **Two kinds of root only.** The focused **local** Orca workspace (checked on every call; SSH workspaces are refused), or a local folder you typed yourself. Typed paths must be absolute, and folders with a hidden segment (`.ssh`, `.git`, ...) are refused. Reads then go by root id, never by path.
 - **Refused:** absolute paths, `..`, anything that resolves outside the workspace through a symlink,
   any symlink whose real target is hidden or in a dependency folder,
   hidden files and folders (`.env`, `.git/…`), files over 64 MiB. `node_modules` and `vendor` are skipped.
 - Binary files are detected (NUL bytes outside UTF-16) and not rendered as text.
 - File content is HTML-escaped before display (covered by tests).
 
-**Access:** `trusted-worker` + `workspace:read`. Orca asks you to approve this on install.
+**Access:** `trusted-worker` + `workspace:read` + `storage:own` (history, stored locally) + `agent:read` and `terminal:send` (Ask AI: list agents, type the question into one) + `workspace:write` (only to show that agent's pane). Orca asks you to approve this on install.
 
 ## Limits
 
@@ -109,7 +111,7 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 
 ```sh
 orca plugin types .       # writes .orca/types for tsc
-orca plugin test .        # 49 tests: encoding, convert, tokenizer, search, escape, worker
+orca plugin test .        # 60 tests: encoding, convert, tokenizer, search, escape, worker
 orca plugin validate .
 orca plugin dev load .    # then --approve <fingerprint> as Orca prints it
 orca plugin open local.legacy-encoding-viewer --panel legacy-encoding-viewer

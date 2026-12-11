@@ -39,3 +39,18 @@ export function findMatches(lines: readonly string[], query: string, options: Se
   }
   return { matches, truncated: false }
 }
+
+/**
+ * Reads a "go to line" entry. Accepts "120", "120:5" (column ignored), "-1" (last line) and
+ * "+N"/"-N" relative to the current line. Returns a 0-based index clamped to the file, or null.
+ */
+export function parseLineTarget(input: string, total: number, current: number | null = null): number | null {
+  const m = /^\s*([+-]?)(\d+)(?::\d*)?\s*$/.exec(input)
+  if (!m || total <= 0) return null
+  const n = Number(m[2])
+  let index: number
+  if (m[1] && current !== null) index = m[1] === '+' ? current + n : current - n
+  else if (m[1] === '-') index = total - n
+  else index = n - 1
+  return Math.min(total - 1, Math.max(0, index))
+}
