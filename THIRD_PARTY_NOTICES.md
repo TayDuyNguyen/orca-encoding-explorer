@@ -1,5 +1,10 @@
 # Third-party notices
 
+## Marked
+
+The Markdown preview bundles [Marked](https://github.com/markedjs/marked) 18.4.1.
+See [the upstream license notice](editor/vendor/marked.LICENSE.txt) for its terms.
+
 ## Lucide icons
 
 `shared/icons.ts` contains icons from [Lucide](https://lucide.dev) (lucide-static 1.90.0), under this license:

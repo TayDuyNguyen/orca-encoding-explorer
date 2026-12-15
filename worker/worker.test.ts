@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -54,6 +54,29 @@ const hostFocused = (root: string, other: string, focus: string | null) =>
     }
   })
 
+test('file revision matches the bytes read and changes after an equal-size replacement', async () => {
+  const fx = await fixture()
+  const worker = await mountWorker(main, { host: hostFor(fx.root) })
+  const path = 'notes.md'
+  const changes = () => worker.request('lev.changes', { rootId: 'w1', path }) as Promise<{ tree: string; file: string | null }>
+  try {
+    const first = (await worker.request('lev.read', { rootId: 'w1', path, offset: 0 })) as { revision: string }
+    assert.equal((await changes()).file, first.revision)
+    await writeFile(join(fx.root, 'replacement.md'), '# now listed')
+    await rename(join(fx.root, 'replacement.md'), join(fx.root, path))
+    const replaced = await changes()
+    assert.ok(replaced.file !== first.revision)
+    assert.ok(replaced.file !== null)
+    await rename(join(fx.root, path), join(fx.root, 'renamed.md'))
+    assert.equal((await changes()).file, null)
+    const invalid = (await worker.request('lev.changes', { rootId: 'w1', path: '../secret.txt' })) as { file: string | null }
+    assert.equal(invalid.file, null)
+  } finally {
+    await worker.deactivate()
+    await fx.done()
+  }
+})
+
 test('serves only the workspace focused in Orca', async () => {
   const fx = await fixture()
   const webApp = join(fx.outside, 'web-app')
@@ -79,7 +102,7 @@ test('serves only the workspace focused in Orca', async () => {
   await fx.done()
 })
 
-test('edit opens the native editor for a file in the focused workspace', async () => {
+test('edit focuses the file in Orca and opens Markdown in Source', async () => {
   const fx = await fixture()
   const host = mockHost({
     results: {
@@ -88,12 +111,24 @@ test('edit opens the native editor for a file in the focused workspace', async (
       'editor.open': { opened: true }
     }
   })
-  const worker = await mountWorker(main, { host })
+  const calls: string[][] = []
+  const worker = await mountWorker({
+    ...main,
+    default: (orca: Parameters<typeof main.default>[0]) => main.default(orca, async (args) => {
+      calls.push(args)
+      return { ok: true, result: { opened: true } }
+    })
+  }, { host })
   try {
     assert.deepEqual(await worker.request('lev.edit', { rootId: 'w1', path: 'SRC/M_test/Frm1.frm' }), { opened: true })
+    assert.deepEqual(await worker.request('lev.edit', { rootId: 'w1', path: 'notes.md' }), { opened: true })
     await assert.rejects(() => worker.request('lev.edit', { rootId: 'w1', path: '../secret.txt' }))
     await assert.rejects(() => worker.request('lev.edit', { rootId: 'w1', path: 'SRC' }))
-    assert.deepEqual(host.callsOf('editor.open'), [{ workspaceId: 'w1', path: 'SRC/M_test/Frm1.frm' }])
+    assert.deepEqual(calls, [
+      ['file', 'open', '--path', 'SRC/M_test/Frm1.frm', '--worktree', 'w1', '--focus', '--environment', 'local', '--json'],
+      ['file', 'open', '--path', 'notes.md', '--worktree', 'w1', '--focus', '--line', '1', '--environment', 'local', '--json']
+    ])
+    assert.equal(host.callsOf('editor.open').length, 0)
     assert.equal(host.callsOf('workspace.open').length, 0)
   } finally {
     await worker.deactivate()
@@ -101,7 +136,7 @@ test('edit opens the native editor for a file in the focused workspace', async (
   }
 })
 
-test('edit from a typed folder shows its closest registered local workspace', async () => {
+test('edit from a typed folder prefers the active workspace and falls back to the host API', async () => {
   const fx = await fixture()
   const host = mockHost({
     results: {
@@ -118,13 +153,18 @@ test('edit from a typed folder shows its closest registered local workspace', as
       'editor.open': { opened: true }
     }
   })
-  const worker = await mountWorker(main, { host })
+  const worker = await mountWorker({
+    ...main,
+    default: (orca: Parameters<typeof main.default>[0]) => main.default(orca, async () => ({
+      ok: false, error: { code: 'unknown_command' }
+    }))
+  }, { host })
   try {
     const { root } = (await worker.request('lev.open', { path: fx.outside })) as { root: { id: string } }
     await worker.request('lev.edit', { rootId: root.id, path: 'ws/SRC/M_test/Frm1.frm' })
     await assert.rejects(() => worker.request('lev.edit', { rootId: root.id, path: 'secret.txt' }))
-    assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'nested' }])
-    assert.deepEqual(host.callsOf('editor.open'), [{ workspaceId: 'nested', path: 'M_test/Frm1.frm' }])
+    assert.equal(host.callsOf('workspace.open').length, 0)
+    assert.deepEqual(host.callsOf('editor.open'), [{ workspaceId: 'outer', path: 'SRC/M_test/Frm1.frm' }])
   } finally {
     await worker.deactivate()
     await fx.done()

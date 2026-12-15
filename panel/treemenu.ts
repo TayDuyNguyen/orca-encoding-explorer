@@ -21,7 +21,7 @@ style.textContent = `
   background: var(--orca-background, #1e1e1e); border: 1px solid var(--orca-input, #444); border-radius: 6px; }
 .name-dialog input:focus-visible { outline: 2px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
 .name-dialog input[aria-invalid="true"] { border-color: var(--orca-destructive, #dc2626); }
-.name-dialog .where { color: var(--orca-muted-foreground, #aaa); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name-dialog .where { color: var(--orca-muted-foreground, #aaa); font-size: 12px; white-space: pre-line; overflow-wrap: anywhere; }
 .name-dialog .problem { min-height: 16px; font-size: 12px; color: #f87171; } html.light .name-dialog .problem { color: #b91c1c; }
 .name-dialog .danger-btn { background: #dc2626; color: #fff; border-color: transparent; font-weight: 600; }
 .name-dialog .danger-btn:hover { filter: brightness(1.1); }
@@ -176,27 +176,39 @@ export function openSmallDialog(spec: DialogSpec): Promise<void> {
       okBtn.disabled = Boolean(message)
       return !message
     }
+    let submitting = false
+    const cancel = (): void => {
+      if (!submitting) close()
+    }
     const submit = async (): Promise<void> => {
-      if (!validate()) return
+      if (submitting || !validate()) return
+      submitting = true
       okBtn.disabled = true
+      cancelBtn.disabled = true
+      if (input) input.disabled = true
       const message = await spec.run(input ? input.value.trim() : '')
       if (message === null) close()
       else {
+        submitting = false
         problem.textContent = message
         okBtn.disabled = false
-        input?.focus()
+        cancelBtn.disabled = false
+        if (input) {
+          input.disabled = false
+          input.focus()
+        } else okBtn.focus()
       }
     }
     input?.addEventListener('input', validate)
     okBtn.addEventListener('click', () => void submit())
-    cancelBtn.addEventListener('click', close)
+    cancelBtn.addEventListener('click', cancel)
     overlay.addEventListener('mousedown', (e) => {
-      if (e.target === overlay) close()
+      if (e.target === overlay) cancel()
     })
     dialog.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        close()
+        cancel()
       } else if (e.key === 'Enter' && e.target !== cancelBtn && !okBtn.disabled) {
         e.preventDefault()
         void submit()

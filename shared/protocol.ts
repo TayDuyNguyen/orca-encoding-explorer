@@ -89,6 +89,11 @@ declare module 'orca' {
       input: { rootId: string; path: string }
       output: { entries: Array<{ name: string; kind: 'dir' | 'file'; size: number }>; truncated: boolean }
     }
+    /** Filesystem revisions for the active folder and the file being viewed, if any. */
+    'lev.changes': {
+      input: { rootId: string; path: string | null }
+      output: { tree: string; file: string | null }
+    }
     /** Opens the viewed file in the native Orca editor. */
     'lev.edit': {
       input: { rootId: string; path: string }
@@ -97,7 +102,7 @@ declare module 'orca' {
     /** One chunk of a file's raw bytes, base64 encoded. */
     'lev.read': {
       input: { rootId: string; path: string; offset: number }
-      output: { size: number; offset: number; data: string }
+      output: { size: number; offset: number; data: string; revision: string }
     }
   }
 }

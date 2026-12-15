@@ -285,7 +285,7 @@ export function tokenizeLine(line: string, language: Language, state = 0): Token
   return rawTokens(line, language, state).filter((t) => t.end > t.start)
 }
 
-const escapeHtml = (s: string): string =>
+export const escapeHtml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export type Mark = { start: number; end: number; current: boolean }

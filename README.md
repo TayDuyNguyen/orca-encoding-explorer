@@ -19,13 +19,14 @@ Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any t
 1. Open the **Encoding Explorer** panel (file icon in Orca's right sidebar).
 2. The panel starts on the **workspace focused in Orca** and follows it. To browse **any local folder**, click **📂** to pick it in the system folder dialog, or type or paste its path in the top box and press Enter (quotes and `file://` links are fine; a path to one file opens that file). `⌂` goes back to following Orca. While typing, a list suggests the folders and files inside (↑/↓, Enter or Tab to pick; a folder goes one level deeper, a file opens).
 3. Files show as a **folder tree** of the folder in the path box (folders first, file counts and sizes on the right; click or →/← to open and close, ⊟ collapses all; going back from a file reveals it). Type in the filter (name or folder, several words allowed) and click a file. Matching folders are suggested under the filter; picking one narrows the list to it.
-   `← Files` or `Alt+←` goes back; `↻` reads the file again.
+   The tree, search results and open file refresh automatically when files on disk change. `← Files` or `Alt+←` goes back; `↻` reads the file again on demand.
 4. **History (one for the whole plugin):** folders you opened appear as chips under the path box, searches you used as chips under the filter; click to reuse, `×` forgets one, **Clear** forgets all. With an empty filter, **Recent files** from every folder are listed first (a file from another folder switches to it). Each chip row scrolls horizontally when it fills up. Use the chevron on **Recent files** to show or hide the list. The plugin keeps up to 10 folders, 10 searches, and 10 files in local storage.
 
 | Action | How |
 |---|---|
-| Edit the viewed file | Click **Edit in Orca** (pencil next to reload). The file opens in Orca's native editor in its local workspace. |
+| Edit the viewed file | Click **Edit in Orca** (pencil next to reload) to bring the file's editor tab into view in the same Orca window. Markdown opens in Source. The file must belong to a local Orca workspace. |
 | Change the display encoding | **Encoding** menu (`Auto (…)` is the detected one) |
+| Read Markdown | Markdown files up to 1 MiB open in **Preview**. Choose **Source** for line numbers and search. Images display their alt text. |
 | Ask AI about code | Select text (or just point at a line), **right-click → Ask AI…**, type the question, Enter. It goes to the **Orca chat** you pick (the open chat of the focused workspace is preselected, sent with `orca agent send`, queued if the chat is busy) or to an AI agent in an Orca terminal, and that workspace or pane is shown. The code goes already decoded, with the file path, lines and encoding. Plain shells are never targeted; with nothing open, Enter copies the prompt |
 | Ask AI about files or folders | Right-click a tree item and choose **Ask AI…**. Use Ctrl/Cmd+click, Shift+click, or **Add to selection** to combine items before opening the menu. The dialog previews the selected paths. |
 | Reuse a prompt | In **Ask AI**, pick a sample or saved prompt from **Choose a prompt…**. To save the current question, click **Save prompt…** and give it a name. Right-click the question box or press Shift+F10 to insert a prompt at the cursor. Prompts are stored locally by the plugin. The **Prompt library** icon under the folder controls also lets you add, edit or delete prompts and send one with its arrow. The library starts with the most recently active chat in the focused workspace selected. Add variables like `<WORKTREE_PATH>` to a prompt. The editor lists them, and a dialog asks for their values before sending or copying. In the library, **Send & next** sends the prompt and opens a fresh form for the next set of values. |
@@ -34,6 +35,7 @@ Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any t
 | Search | `Ctrl/Cmd+F`, `Enter`/`F3` next, `Shift+Enter`/`Shift+F3` previous; `Aa` case, `W` whole word, `.*` regex |
 | Raw bytes of a line | Click its line number: offset and hex appear at the bottom |
 | Manage files in the tree | **Right-click** a file or folder: **New file… / New folder…** (in that folder), **Copy name / path / relative path**, **Reveal in File Explorer**, **Rename…** (`F2`), **Duplicate** (`name copy.ext`), **Delete** (`Del`, asks first, goes to the **Recycle Bin**). Right-click empty space for the root folder. `Shift+Alt+C` copies the path of the focused row |
+| Delete selected items | Select files or folders with Ctrl/Cmd+click or Shift+click. Press `Del` or right-click a selected item and choose **Delete selected items…**, then confirm the move to the Recycle Bin. |
 | Convert the whole file | **Convert…** or `Ctrl/Cmd+Shift+E` → pick target encoding and line endings → **Save as new file…** |
 
 ## Encodings
@@ -110,7 +112,7 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 - **Refused:** absolute paths, `..`, anything that resolves outside the workspace through a symlink, files over 64 MiB.
 - **Git status, read-only.** When the root is inside a git work tree, the worker runs `git --no-optional-locks status --porcelain=v1 -z --ignored=matching -- .` (no shell, so it never touches `.git/index`) every 10 s while the panel is visible. Changed files are colored like VS Code (M modified, A added, R renamed, D deleted, U untracked, C conflict), folders holding changes get a colored dot, ignored paths are dimmed, and the tree header shows the branch and the number of changes. No git, or not a repository: the tree is simply uncolored.
 - **Binary files** (images, executables, archives, Office files, ...) are listed dimmed with a `binary` tag; opening one (or any file with NUL bytes outside UTF-16) says it cannot be converted instead of showing it.
-- File content is HTML-escaped before display (covered by tests).
+- Source text and raw HTML in Markdown are escaped before display (covered by tests).
 
 **Access:** `trusted-worker` + `workspace:read` + `storage:own` (history, stored locally) + `agent:read` and `terminal:send` (Ask AI: list agents, type the question into one) + `workspace:write` (to show the agent's pane or open the viewed file in Orca). Orca asks you to approve this on install.
 
@@ -125,7 +127,7 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 
 ```sh
 orca plugin types .       # writes .orca/types for tsc
-orca plugin test .        # 99 tests: encoding, convert, tokenizer, search, escape, file kinds, worker
+orca plugin test .        # encoding, conversion, Markdown, search, file kinds, worker
 orca plugin validate .
 orca plugin dev load .    # then --approve <fingerprint> as Orca prints it
 orca plugin open local.encoding-explorer --panel encoding-explorer

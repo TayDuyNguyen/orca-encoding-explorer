@@ -10,7 +10,8 @@
  * is refused.
  */
 import { spawn } from 'node:child_process'
-import { open, readdir, realpath, stat } from 'node:fs/promises'
+import { watch, type FSWatcher } from 'node:fs'
+import { open, readdir, realpath, stat, type Stats } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentTarget, CurrentRoot, OpenedRoot } from '../shared/protocol'
@@ -149,21 +150,64 @@ export async function safeFile(rootPath: string, relPath: string): Promise<strin
   return fileReal
 }
 
-/** Reads one chunk of raw bytes; the file is opened read-only. */
-export async function readChunk(file: string, offset: number): Promise<{ size: number; offset: number; data: string }> {
-  const info = await stat(file)
-  if (!info.isFile()) throw refuse('invalid_params', 'Not a file.')
-  if (info.size > MAX_FILE) throw refuse('too_large', 'Files over 64 MiB are not shown.')
-  const start = Math.max(0, Math.min(Math.floor(Number(offset) || 0), info.size))
-  const length = Math.min(CHUNK, info.size - start)
+const fileRevision = (info: Stats): string => `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`
+
+/** Reads one chunk of raw bytes from the same file handle used to obtain its revision. */
+export async function readChunk(file: string, offset: number): Promise<{ size: number; offset: number; data: string; revision: string }> {
+  if (!(await stat(file)).isFile()) throw refuse('invalid_params', 'Not a file.')
   const handle = await open(file, 'r')
   try {
+    const info = await handle.stat()
+    if (!info.isFile()) throw refuse('invalid_params', 'Not a file.')
+    if (info.size > MAX_FILE) throw refuse('too_large', 'Files over 64 MiB are not shown.')
+    const start = Math.max(0, Math.min(Math.floor(Number(offset) || 0), info.size))
+    const length = Math.min(CHUNK, info.size - start)
     const buffer = Buffer.alloc(length)
     const { bytesRead } = await handle.read(buffer, 0, length, start)
-    return { size: info.size, offset: start, data: buffer.subarray(0, bytesRead).toString('base64') }
+    return { size: info.size, offset: start, data: buffer.subarray(0, bytesRead).toString('base64'), revision: fileRevision(info) }
   } finally {
     await handle.close()
   }
+}
+
+let watchedRoot: string | null = null
+let folderWatcher: FSWatcher | null = null
+let treeRevision = 0
+const watcherSession = Date.now()
+
+function stopWatching(): void {
+  folderWatcher?.close()
+  folderWatcher = null
+  watchedRoot = null
+}
+
+function watchRevision(root: string): string {
+  if (root !== watchedRoot) {
+    stopWatching()
+    watchedRoot = root
+    treeRevision++
+    try {
+      const watcher = watch(root, { recursive: true, persistent: false }, (_event, filename) => {
+        // Git's own metadata is refreshed by the existing Git status timer.
+        if (!filename?.split(/[\\/]/).includes('.git')) treeRevision++
+      })
+      folderWatcher = watcher
+      watcher.on('error', () => {
+        if (folderWatcher !== watcher) return
+        watcher.close()
+        folderWatcher = null
+      })
+    } catch {
+      // Some filesystems cannot be watched recursively. Refresh them periodically instead.
+    }
+  }
+  return folderWatcher
+    ? `${watcherSession}:${treeRevision}`
+    : `${watcherSession}:${treeRevision}:poll:${Math.floor(Date.now() / 10_000)}`
+}
+
+export function deactivate(): void {
+  stopWatching()
 }
 
 /**
@@ -635,10 +679,13 @@ async function focusedRoot(orca: OrcaWorkerApi, rootId: string, opened: Map<stri
   return root
 }
 
-async function editFile(orca: OrcaWorkerApi, root: Root, path: string): Promise<{ opened: true }> {
+async function editFile(
+  orca: OrcaWorkerApi, root: Root, path: string, runCli: typeof runOrcaCli
+): Promise<{ opened: true }> {
   const file = await safeFile(root.path, path)
   if (!(await stat(file)).isFile()) throw refuse('invalid_params', 'Not a file.')
 
+  const context = await orca.host.call('workspace.readContext', {})
   const { workspaces } = await orca.host.call('workspace.list', {})
   const candidates = workspaces
     .filter((workspace) => workspace.hostId === null || workspace.hostId === 'local')
@@ -649,18 +696,30 @@ async function editFile(orca: OrcaWorkerApi, root: Root, path: string): Promise<
     .filter(({ path: rel }) => rel !== '' && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
     .sort((a, b) => b.workspace.path.length - a.workspace.path.length)
 
-  const target = candidates.find(({ workspace }) => workspace.id === root.id) ?? candidates[0]
+  const target = candidates.find(({ workspace }) => workspace.id === root.id) ??
+    candidates.find(({ workspace }) => workspace.id === context?.workspaceId) ??
+    candidates[0]
   if (!target) throw refuse('not_permitted', 'Open the folder as a workspace in Orca to edit this file.')
 
   const workspaceId = target.workspace.id
-  if (workspaceId !== root.id) {
-    const context = await orca.host.call('workspace.readContext', {})
-    if (context?.workspaceId !== workspaceId) await orca.host.call('workspace.open', { workspaceId })
+  const relativePath = target.path.split(sep).join('/')
+  // A positioned Markdown tab opens in Source, where the file can actually be edited.
+  const position = /\.(md|markdown|mdown|mkd|mdx|rmarkdown)$/i.test(relativePath) ? ['--line', '1'] : []
+  const reply = await runCli([
+    'file', 'open', '--path', relativePath, '--worktree', workspaceId, '--focus', ...position,
+    '--environment', 'local', '--json'
+  ]).catch(() => null) as { ok?: boolean; result?: { opened?: boolean }; error?: { code?: string; message?: string } } | null
+  if (reply?.ok && reply.result?.opened) return { opened: true }
+  if (reply?.error && !['unknown_command', 'invalid_argument', 'unsupported_capability'].includes(reply.error.code ?? '')) {
+    throw refuse('failed', reply.error.message ?? 'Orca could not open the file.')
   }
-  return orca.host.call('editor.open', { workspaceId, path: target.path.split(sep).join('/') })
+
+  // Older installations can open an editor tab through the plugin host.
+  if (context?.workspaceId !== workspaceId) await orca.host.call('workspace.open', { workspaceId })
+  return orca.host.call('editor.open', { workspaceId, path: relativePath })
 }
 
-export default function activate(orca: OrcaWorkerApi): void {
+export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void {
   orca.panels.handle('lev.current', () => currentRoot(orca))
 
   orca.panels.handle('lev.pickFolder', async ({ start }) => ({ path: await pickFolder(start) }))
@@ -712,8 +771,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     return listDir(root.path, path)
   })
 
+  orca.panels.handle('lev.changes', async ({ rootId, path }) => {
+    const root = await focusedRoot(orca, rootId, opened)
+    const tree = watchRevision(root.path)
+    if (path === null) return { tree, file: null }
+    try {
+      const info = await stat(await safeFile(root.path, path))
+      return { tree, file: info.isFile() ? fileRevision(info) : null }
+    } catch {
+      return { tree, file: null }
+    }
+  })
+
   orca.panels.handle('lev.edit', async ({ rootId, path }) =>
-    editFile(orca, await focusedRoot(orca, rootId, opened), path)
+    editFile(orca, await focusedRoot(orca, rootId, opened), path, runCli)
   )
 
   orca.panels.handle('lev.read', async ({ rootId, path, offset }) => {

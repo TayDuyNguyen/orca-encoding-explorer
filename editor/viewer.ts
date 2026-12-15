@@ -29,11 +29,14 @@ import {
   type Mark
 } from './highlight'
 import { findMatches, type Match, type SearchOptions, parseLineTarget } from './search'
+import { renderMarkdown } from './markdown'
 import { icon, type IconName } from '../shared/icons'
 import { EOL_MODES, TARGETS, convertText, targetLabel, type ConvertResult, type EolMode, type TargetId } from './convert'
 
 const LINE_HEIGHT = 20
 const OVERSCAN = 30
+// The source view virtualizes its lines. A preview puts the whole document in the DOM.
+const MAX_PREVIEW_BYTES = 1024 * 1024
 
 // ---------------------------------------------------------------------------------------------
 // Styles: colors come from Orca's --orca-* variables; syntax colors switch on html.light/.dark.
@@ -134,6 +137,42 @@ html.light .row.selected .ln { color: #0369a1; }
 /* Overview ruler on the right: where the hits (yellow), current hit (orange) and selected line (blue) are. */
 .view-wrap { flex: 1; min-height: 0; position: relative; display: flex; }
 .view-wrap .view { flex: 1; }
+.view-wrap > [hidden], .bar [hidden], .bar label[hidden], .status > [hidden] { display: none; }
+.markdown-mode { display: inline-flex; gap: 2px; }
+.markdown-mode button { padding-inline: 8px; }
+.markdown-pane { flex: 1; min-width: 0; overflow: auto; }
+.markdown-body {
+  box-sizing: border-box; max-width: 78ch; margin-inline: auto;
+  padding: clamp(14px, 4vw, 36px); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere;
+  --md-surface: color-mix(in srgb, currentColor 7%, transparent);
+  --md-border: var(--orca-border, #666);
+  --md-link: #82baff;
+}
+html.light .markdown-body { --md-link: #0759ac; }
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body h1, .markdown-body h2, .markdown-body h3,
+.markdown-body h4, .markdown-body h5, .markdown-body h6 { margin: 1.5em 0 .45em; line-height: 1.25; }
+.markdown-body h1 { font-size: 1.9em; }
+.markdown-body h2 { font-size: 1.5em; }
+.markdown-body h3 { font-size: 1.25em; }
+.markdown-body h4, .markdown-body h5, .markdown-body h6 { font-size: 1em; }
+.markdown-body h1, .markdown-body h2 { padding-bottom: .35em; border-bottom: 1px solid var(--md-border); }
+.markdown-body p, .markdown-body ul, .markdown-body ol,
+.markdown-body blockquote, .markdown-body pre, .markdown-body table { margin-block: 0 1em; }
+.markdown-body ul, .markdown-body ol { padding-inline-start: 1.6em; }
+.markdown-body li > ul, .markdown-body li > ol { margin-block: .2em; }
+.markdown-body li + li { margin-top: .2em; }
+.markdown-body a { color: var(--md-link); text-underline-offset: .16em; }
+.markdown-body blockquote { margin-inline: 0; padding: .35em .9em; border-inline-start: 3px solid var(--md-border); }
+.markdown-body blockquote > :last-child { margin-bottom: 0; }
+.markdown-body code { font: .92em var(--orca-font-mono, ui-monospace, Consolas, monospace); }
+.markdown-body :not(pre) > code { padding: .14em .35em; border-radius: 4px; background: var(--md-surface); }
+.markdown-body pre { overflow: auto; padding: 11px 14px; border: 1px solid var(--md-border); border-radius: 6px; background: var(--md-surface); }
+.markdown-body table { border-collapse: collapse; }
+.markdown-body th, .markdown-body td { border: 1px solid var(--md-border); padding: .35em .65em; }
+.markdown-body th, .markdown-body tr:nth-child(even) { background: var(--md-surface); }
+.markdown-body hr { border: 0; border-top: 1px solid var(--md-border); margin-block: 1.5em; }
+.markdown-body input[type="checkbox"] { width: auto; height: auto; margin: 0 .3em 0 0; vertical-align: middle; }
 .ruler { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; pointer-events: none; z-index: 3; }
 .ruler i { position: absolute; left: 1px; right: 1px; height: 3px; border-radius: 1px; background: #eab308; opacity: .85; }
 .ruler i.cur { background: #f97316; height: 4px; opacity: 1; left: 0; right: 0; }
@@ -265,7 +304,17 @@ const notice = el('div', { className: 'notice', hidden: true })
 const inner = el('div', { className: 'inner' })
 const view = el('div', { className: 'view', tabIndex: 0 }, inner)
 const ruler = el('div', { className: 'ruler', ariaHidden: 'true' })
-const viewWrap = el('div', { className: 'view-wrap' }, view, ruler)
+const markdownBody = el('article', { className: 'markdown-body' })
+const markdownPane = el('div', {
+  className: 'markdown-pane', hidden: true, tabIndex: 0, role: 'region', ariaLabel: 'Markdown preview'
+}, markdownBody)
+const viewWrap = el('div', { className: 'view-wrap' }, view, ruler, markdownPane)
+const previewBtn = el('button', { type: 'button', ariaPressed: 'false' }, 'Preview')
+const sourceBtn = el('button', { type: 'button', ariaPressed: 'true' }, 'Source')
+const markdownMode = el('div', {
+  className: 'markdown-mode', hidden: true, role: 'group', ariaLabel: 'Markdown view'
+}, previewBtn, sourceBtn)
+const langPick = el('label', { className: 'pick', title: 'Highlight' }, icon('braces', 15), langSelect)
 const status = el('div', { className: 'status' })
 const hex = el('div', { className: 'hex' })
 const convertBtn = el('button', {
@@ -280,6 +329,10 @@ const field = (name: IconName, input: HTMLInputElement, className = ''): HTMLLab
   f.append(icon(name, 14, 'lead'), input)
   return f
 }
+const searchBar = el(
+  'div', { className: 'search' }, field('text-cursor-input', lineInput, 'goto-field'),
+  field('search', query), caseBtn, wordBtn, regexBtn, count, prevBtn, nextBtn
+)
 
 /** Fills a select with options grouped under <optgroup> labels (Unicode, Japanese, Chinese, ...). */
 function fillGrouped(select: HTMLSelectElement, items: ReadonlyArray<{ id: string; label: string; group: string }>): void {
@@ -312,20 +365,10 @@ export const viewerRoot = el(
       { className: 'bar' },
       el('span', { className: 'ro', title: 'This viewer never writes to the file' }, icon('lock', 12), 'Read-only'),
       el('label', { className: 'pick', title: 'Encoding' }, icon('binary', 15), encSelect),
-      el('label', { className: 'pick', title: 'Highlight' }, icon('braces', 15), langSelect),
+      markdownMode,
+      langPick,
       convertBtn,
-      el(
-        'div',
-        { className: 'search' },
-        field('text-cursor-input', lineInput, 'goto-field'),
-        field('search', query),
-        caseBtn,
-        wordBtn,
-        regexBtn,
-        count,
-        prevBtn,
-        nextBtn
-      )
+      searchBar
     ),
     notice,
     viewWrap,
@@ -350,6 +393,8 @@ type ViewState = {
   current: number
   selected: number | null
   byteRanges: Array<[number, number]> | null
+  markdown: boolean
+  previewFailed: boolean
 }
 
 let state: ViewState | null = null
@@ -387,7 +432,7 @@ function bytesOf(content: { kind: 'text'; text: string } | { kind: 'bytes'; byte
   return content.kind === 'bytes' ? new Uint8Array(content.bytes) : new TextEncoder().encode(content.text)
 }
 
-function load(bytes: Uint8Array, fileType: string | undefined): void {
+function load(bytes: Uint8Array, fileType: string | undefined, preview: boolean): void {
   const detection = detectEncoding(bytes)
   const encoding = encSelect.value === 'auto' ? detection.encoding : (encSelect.value as EncodingId)
   const language = langSelect.value === 'auto' ? languageForFileType(fileType) : (langSelect.value as Language)
@@ -406,14 +451,16 @@ function load(bytes: Uint8Array, fileType: string | undefined): void {
     matches: [],
     current: -1,
     selected: previousSelected,
-    byteRanges: null
+    byteRanges: null,
+    markdown: languageForFileType(fileType) === 'markdown',
+    previewFailed: false
   }
   encSelect.options[0].textContent = `Auto (${encodingLabel(detection.encoding)})`
   langSelect.options[0].textContent = `Auto (${LANGUAGES.find((l) => l.id === languageForFileType(fileType))?.label})`
-  redecode()
+  redecode(preview)
 }
 
-function redecode(): void {
+function redecode(preview = !markdownPane.hidden): void {
   if (!state) return
   const decoded = decode(state.bytes, state.encoding)
   const { lines, eol } = splitLines(decoded.text)
@@ -422,14 +469,17 @@ function redecode(): void {
   state.eol = eol
   state.invalid = decoded.invalid
   state.byteRanges = null
+  state.previewFailed = false
+  markdownBody.replaceChildren()
   if (state.selected !== null && state.selected >= lines.length) state.selected = null
-  rehighlight()
+  state.states = lineStates(lines, state.language)
   let maxCols = 0
   for (const line of lines) maxCols = Math.max(maxCols, columns(line))
   const digits = String(lines.length).length
   view.style.setProperty('--gutter', `${digits + 3}ch`)
   inner.style.height = `${lines.length * LINE_HEIGHT}px`
   inner.style.minWidth = `calc(${digits + 3}ch + ${maxCols}ch + 24px)`
+  setPreview(preview)
   runSearch(false)
   updateNotice()
   updateStatus()
@@ -441,6 +491,40 @@ function rehighlight(): void {
   state.states = lineStates(state.lines, state.language)
   render()
 }
+
+function setPreview(active: boolean): void {
+  const available = state?.markdown && state.bytes.length <= MAX_PREVIEW_BYTES
+  if (state && active && available && markdownBody.childNodes.length === 0) {
+    try {
+      const html = renderMarkdown(state.text)
+      markdownBody.innerHTML = html || '<p class="empty">Empty file</p>'
+      state.previewFailed = false
+    } catch {
+      state.previewFailed = true
+    }
+  }
+  const visible = Boolean(active && available && !state?.previewFailed)
+  markdownMode.hidden = !available
+  previewBtn.setAttribute('aria-pressed', String(visible))
+  sourceBtn.setAttribute('aria-pressed', String(!visible))
+  markdownPane.hidden = !visible
+  view.hidden = ruler.hidden = langPick.hidden = searchBar.hidden = hex.hidden = visible
+}
+
+previewBtn.addEventListener('click', () => {
+  setPreview(true)
+  updateNotice()
+})
+sourceBtn.addEventListener('click', () => {
+  setPreview(false)
+  render()
+})
+markdownBody.addEventListener('click', (event) => {
+  const link = event.target instanceof Element ? event.target.closest('a') : null
+  if (!link) return
+  event.preventDefault()
+  void orca.shell?.openExternal(link.href).catch(() => {})
+})
 
 // ---------------------------------------------------------------------------------------------
 // Render (virtualized: only the rows in view exist in the DOM)
@@ -463,7 +547,7 @@ function firstMatchAtOrAfter(matches: readonly Match[], line: number): number {
 }
 
 function render(): void {
-  if (!state) return
+  if (!state || view.hidden) return
   const { lines, matches, current, language, states, selected } = state
   if (lines.length === 1 && lines[0] === '') {
     inner.innerHTML = '<div class="empty">Empty file</div>'
@@ -647,14 +731,17 @@ document.addEventListener('keydown', (e) => {
     openDialog()
   } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'g') {
     e.preventDefault()
+    if (view.hidden) setPreview(false)
     lineInput.focus()
     lineInput.select()
   } else if (mod && e.key.toLowerCase() === 'f') {
     e.preventDefault()
+    if (view.hidden) setPreview(false)
     query.focus()
     query.select()
   } else if (e.key === 'F3') {
     e.preventDefault()
+    if (view.hidden && state?.matches.length) setPreview(false)
     step(e.shiftKey ? -1 : 1)
   }
 })
@@ -806,6 +893,10 @@ function updateNotice(): void {
   if (!state) return
   const { invalid, encoding, detection } = state
   const parts: string[] = []
+  if (state.previewFailed) parts.push('Could not render the Markdown preview. Showing source.')
+  if (state.markdown && state.bytes.length > MAX_PREVIEW_BYTES) {
+    parts.push('Markdown files over 1 MiB open in Source view.')
+  }
   if (invalid > 0) {
     parts.push(`${invalid} character(s) cannot be decoded as ${encodingLabel(encoding)} and show as �. Try another encoding.`)
   }
@@ -910,6 +1001,7 @@ const block = (className: string, ...children: Array<Node | string>): HTMLDivEle
 
 function jumpToLine(index: number): void {
   if (!state) return
+  if (view.hidden) setPreview(false)
   closeDialog()
   state.selected = index
   pulse(index)
@@ -1000,7 +1092,8 @@ function openDialog(): void {
 
 function closeDialog(): void {
   overlay.hidden = true
-  view.focus()
+  const visiblePane = view.hidden ? markdownPane : view
+  visiblePane.focus()
 }
 
 targetSelect.addEventListener('change', () => {
@@ -1047,20 +1140,26 @@ saveBtn.addEventListener('click', async () => {
 let currentName: string | null = null
 
 /** Shows a file's raw bytes. `name` (file name only) is used for the converted copy's name. */
-export function showFile(bytes: Uint8Array, fileType: string | undefined, name?: string): void {
+export function showFile(bytes: Uint8Array, fileType: string | undefined, name?: string, preserveView = false): void {
   const sameFile = name !== undefined && name === currentName
   currentName = name ?? null
+  const preview = !preserveView || !state || !markdownPane.hidden
+  const previewScroll = markdownPane.scrollTop
   if (!sameFile) {
     if (state) state.selected = null
     view.scrollTop = 0
     view.scrollLeft = 0
+    markdownPane.scrollTop = 0
   }
-  load(bytes, fileType)
+  load(bytes, fileType, preview)
+  if (preserveView) markdownPane.scrollTop = previewScroll
 }
 
 /** Replaces the lines with a one-line message (loading, errors). */
 export function showMessage(text: string): void {
   state = null
+  markdownBody.replaceChildren()
+  setPreview(false)
   inner.style.height = ''
   inner.style.minWidth = ''
   inner.replaceChildren(el('div', { className: 'empty', textContent: text }))

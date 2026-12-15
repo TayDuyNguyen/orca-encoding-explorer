@@ -309,7 +309,12 @@ document.body.append(h('div', { className: 'pane' }, filesView, viewerView))
 let files: Array<{ path: string; size: number }> = []
 let truncated = false
 let openPath: string | null = null
+let fileRevision: string | null = null
+let readId = 0
+let readingFile = false
 let rootId: string | null = null
+let treeRevision: string | null = null
+let scanId = 0
 /** Absolute path of the folder being shown: the key recent files are remembered under. */
 let rootPath = ''
 /** True while the panel follows Orca's focused workspace; false after a folder was typed. */
@@ -384,9 +389,15 @@ function renderList(): void {
   )
   for (const row of rows) items.push(treeRow(row))
   if (more > 0) items.push(h('div', { className: 'msg', textContent: `… ${more.toLocaleString()} more rows: close some folders or type in the filter.` }))
+  const focusedPath = list.contains(document.activeElement)
+    ? (document.activeElement as HTMLElement).dataset.path
+    : undefined
   const scroll = list.scrollTop
   list.replaceChildren(...items)
   list.scrollTop = scroll
+  if (focusedPath !== undefined) {
+    list.querySelector<HTMLElement>(`.trow[data-path="${CSS.escape(focusedPath)}"]`)?.focus({ preventScroll: true })
+  }
   if (revealMade && justMade) {
     const made = list.querySelector<HTMLElement>(`.trow[data-path="${CSS.escape(justMade)}"]`)
     if (made) {
@@ -594,7 +605,7 @@ function setPathSelected(row: HTMLElement, selected: boolean): void {
 function selectRow(row: HTMLElement, extend: boolean, additive: boolean, from = row): void {
   const path = row.dataset.path ?? ''
   if (extend) {
-    const rows = [...list.querySelectorAll<HTMLElement>('button.trow')]
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('button.trow'))
     const anchor = rows.findIndex((item) => item.dataset.path === selectionAnchor)
     const first = anchor === -1 ? rows.indexOf(from) : anchor
     const last = rows.indexOf(row)
@@ -708,7 +719,8 @@ list.addEventListener('keydown', (e) => {
     renameEntry(path, row.dataset.kind === 'dir')
   } else if (e.key === 'Delete') {
     e.preventDefault()
-    deleteEntry(path, row.dataset.kind === 'dir')
+    if (selectedPaths.size) deleteEntries(selectedPaths)
+    else deleteEntry(path, row.dataset.kind === 'dir')
   } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
     e.preventDefault()
     const r = row.getBoundingClientRect()
@@ -777,21 +789,21 @@ async function runFs(op: FsOp, path: string, name?: string): Promise<string | nu
 }
 
 /** Reads a folder again in place (the old listing stays on screen until the new one arrives). */
-function reloadDir(path: string): void {
+async function reloadDir(path: string, redraw = true): Promise<void> {
   if (!rootId) return
   const id = rootId
   const mine = dirs
-  orca.plugin
+  await orca.plugin
     .request('lev.dir', { rootId: id, path })
     .then((listing) => mine.set(path, listing))
     .catch(() => mine.delete(path))
     .finally(() => {
-      if (mine === dirs && id === rootId && !filesView.hidden) renderList()
+      if (redraw && mine === dirs && id === rootId && !filesView.hidden) renderList()
     })
 }
 
 /** Keeps the tree, the search index, open folders and the open file in step after a change. */
-function afterChange(op: FsOp, from: string, to: string | null): void {
+function afterChange(op: FsOp, from: string, to: string | null, refresh = true): void {
   const set = openDirs()
   if (op === 'delete' || op === 'rename') {
     for (const [path, kind] of [...selectedPaths]) {
@@ -824,12 +836,15 @@ function afterChange(op: FsOp, from: string, to: string | null): void {
       if (justMade === to) justMade = null
     }, 1700)
   }
-  reloadDir(parentOf(from))
-  if (to && parentOf(to) !== parentOf(from)) reloadDir(parentOf(to))
+  if (refresh) refreshAfterChange(to ? [from, to] : [from])
+}
+let revealMade = false
+
+function refreshAfterChange(paths: string[]): void {
+  for (const dir of new Set(paths.map(parentOf))) reloadDir(dir)
   void loadGit()
   renderList()
 }
-let revealMade = false
 
 function createIn(dir: string, kind: 'newFile' | 'newFolder'): void {
   const taken = takenIn(dir)
@@ -877,25 +892,59 @@ function renameEntry(path: string, isDir: boolean): void {
 }
 
 function deleteEntry(path: string, isDir: boolean): void {
-  const name = nameOfPath(path)
-  const count = isDir ? (scannedTree().counts.get(path) ?? -1) : 0
+  deleteEntries(new Map([[path, isDir ? 'folder' : 'file']]))
+}
+
+function deleteEntries(selection: ReadonlyMap<string, PathReference['kind']>): void {
+  if (!rootId || !selection.size) return
+  const id = rootId
+  // A selected folder already includes the selected entries inside it.
+  let pending = [...selection.keys()].filter((path) =>
+    !ancestors(path).some((dir) => selection.get(dir) === 'folder')
+  )
+  const multiple = pending.length > 1
+  const first = pending[0]
+  const name = nameOfPath(first)
+  const isDir = selection.get(first) === 'folder'
+  const count = isDir && !multiple ? (scannedTree().counts.get(first) ?? 0) : 0
   const inside = isDir ? (count > 0 ? ` and the ${count.toLocaleString()} files in it` : ' and everything in it') : ''
+  const listed = pending.slice(0, 5).join('\n')
+  const remaining = pending.length > 5 ? `\n…and ${pending.length - 5} more` : ''
   void openSmallDialog({
-    title: `Delete ${isDir ? 'folder' : 'file'}?`,
+    title: multiple ? `Delete ${pending.length} items?` : `Delete ${isDir ? 'folder' : 'file'}?`,
     mark: 'trash-2',
     danger: true,
-    where: absPath(path),
-    text: `"${name}"${inside} will be moved to the Recycle Bin. You can restore it from there.`,
+    where: multiple ? listed + remaining : absPath(first),
+    text: multiple
+      ? 'These items, including everything inside selected folders, can be restored from the Recycle Bin.'
+      : `"${name}"${inside} will be moved to the Recycle Bin. You can restore it from there.`,
     ok: 'Move to Recycle Bin',
     run: async () => {
-      try {
-        await runFs('delete', path)
-        afterChange('delete', path, null)
-        notify(`Moved ${name} to the Recycle Bin`)
-        return null
-      } catch (err) {
-        return errorText(err)
+      const movedPaths: string[] = []
+      const failures = new Map<string, string>()
+      for (const path of pending) {
+        if (rootId !== id) {
+          failures.set(path, 'The open folder changed.')
+          continue
+        }
+        try {
+          await orca.plugin.request('lev.fs', { rootId: id, op: 'delete', path })
+          movedPaths.push(path)
+          if (rootId === id) afterChange('delete', path, null, false)
+        } catch (err) {
+          failures.set(path, errorText(err))
+        }
       }
+      pending = [...failures.keys()]
+      if (movedPaths.length) {
+        if (rootId === id) refreshAfterChange(movedPaths)
+        notify(`Moved ${multiple ? `${movedPaths.length} item(s)` : name} to the Recycle Bin`)
+      }
+      if (!failures.size) return null
+      const [path, message] = failures.entries().next().value!
+      return multiple
+        ? `${failures.size} item(s) could not be moved. ${path}: ${message} Choose Move to Recycle Bin to retry the remaining items.`
+        : message
     }
   })
 }
@@ -941,7 +990,9 @@ function openRowMenu(path: string, isDir: boolean, x: number, y: number, from: H
     showTreeMenu(x, y, entries.length + ' selected', [
       ask,
       { label: 'Deselect this item', icon: 'x', run: () => { selectRow(from, false, true); from.focus() } },
-      { label: 'Clear selection', icon: 'x', run: () => { clearSelection(); from.focus() } }
+      { label: 'Clear selection', icon: 'x', run: () => { clearSelection(); from.focus() } },
+      'sep',
+      { label: 'Delete selected items…', icon: 'trash-2', kbd: 'Del', danger: true, run: () => deleteEntries(selectedPaths) }
     ], from)
     return
   }
@@ -1157,6 +1208,10 @@ function enterRoot(id: string | null, path: string): void {
   rootId = id
   rootPath = path
   openPath = null
+  fileRevision = treeRevision = null
+  readId++
+  scanId++
+  readingFile = scanning = false
   files = []
   dirs = new Map()
   git = null
@@ -1211,14 +1266,18 @@ async function openFolder(input: string, file: string | null = null): Promise<vo
   }
 }
 
-async function loadFiles(): Promise<void> {
-  if (!rootId) return
+async function loadFiles(background = false): Promise<boolean> {
+  if (!rootId) return false
   const id = rootId
-  meta.textContent = ''
-  // The tree draws from the folder itself right away; the search index fills in behind it.
-  dirs = new Map()
+  const scan = ++scanId
+  const current = () => id === rootId && scan === scanId
   scanning = true
-  renderList()
+  if (!background) {
+    meta.textContent = ''
+    // The tree draws from the folder itself right away; the search index fills in behind it.
+    dirs = new Map()
+    renderList()
+  }
   void loadGit()
   try {
     // The list comes in pages (an answer is at most 1 MiB); the first call runs the scan.
@@ -1228,23 +1287,67 @@ async function loadFiles(): Promise<void> {
     while (offset !== null) {
       const page: { files: typeof files; total: number; truncated: boolean; next: number | null } =
         await orca.plugin.request('lev.list', { rootId: id, offset })
-      if (id !== rootId) return // the focus moved while scanning
+      if (!current()) return false
       all.push(...page.files)
       cut = page.truncated
       offset = page.next
     }
     files = all
     truncated = cut
+    if (background) {
+      // Keep the rendered tree in place and refresh the root and expanded folders together.
+      const expanded = ['', ...openDirs()].filter((path) => dirs.get(path) !== 'loading')
+      // Read in sequence so one scan cannot flood the worker with folder requests.
+      for (const dir of expanded) {
+        if (!current()) return false
+        await reloadDir(dir, false)
+      }
+    }
+    return current()
   } catch {
-    if (id !== rootId) return
-    files = [] // the tree still works; only the search index is missing
+    if (current() && !background) files = [] // the tree still works; only the search index is missing
+    return false
   } finally {
-    if (id === rootId) {
+    if (current()) {
       scanning = false
       if (!filesView.hidden) renderList()
     }
   }
 }
+
+const FILESYSTEM_POLL_MS = 1_500
+let checkingChanges = false
+
+async function checkForChanges(): Promise<void> {
+  if (!rootId || checkingChanges || document.visibilityState !== 'visible') return
+  const id = rootId
+  const path = viewerView.hidden ? null : openPath
+  const request = readId
+  checkingChanges = true
+  try {
+    const changes = await orca.plugin.request('lev.changes', { rootId: id, path })
+    if (id !== rootId) return
+    if (path !== null && !viewerView.hidden && openPath === path && request === readId && !readingFile &&
+        changes.file !== fileRevision) {
+      if (changes.file === null) {
+        fileRevision = null
+        showMessage(`The file is no longer available at ${path}.`)
+      } else {
+        await openFile(path, changes.file)
+      }
+    }
+    if (id === rootId && !scanning && changes.tree !== treeRevision && await loadFiles(true) && id === rootId) {
+      treeRevision = changes.tree
+    }
+  } catch {
+    // A root may disappear or change while a request is in flight. Retry on the next check.
+  } finally {
+    checkingChanges = false
+  }
+}
+
+setInterval(() => void checkForChanges(), FILESYSTEM_POLL_MS)
+document.addEventListener('visibilitychange', () => void checkForChanges())
 
 /** NUL bytes in the first 8 KiB mean binary, unless the text is UTF-16 (BOM or zero pattern). */
 function looksBinary(bytes: Uint8Array): boolean {
@@ -1260,11 +1363,18 @@ function base64ToBytes(data: string, target: Uint8Array, at: number): number {
   return raw.length
 }
 
-async function openFile(path: string): Promise<void> {
+async function openFile(path: string, updatedRevision?: string): Promise<void> {
   if (!rootId) return
   const id = rootId
+  const request = ++readId
+  const active = () => id === rootId && request === readId && !viewerView.hidden
+  readingFile = true
   openPath = path
-  recent.addFile(rootPath, path)
+  if (updatedRevision === undefined) {
+    fileRevision = null
+    recent.addFile(rootPath, path)
+    showMessage('Reading…')
+  }
   filesView.hidden = true
   viewerView.hidden = false
   // Folder muted, file name bold; the label is right-to-left so a long path keeps the name visible.
@@ -1272,20 +1382,21 @@ async function openFile(path: string): Promise<void> {
   pathLabel.replaceChildren(cut >= 0 ? `${path.slice(0, cut + 1)}` : '', h('b', { textContent: path.slice(cut + 1) }))
   pathLabel.title = path
   pathIcon.replaceChildren(kindIcon(path.slice(cut + 1)))
-  showMessage('Reading…')
   try {
-    let first = await orca.plugin.request('lev.read', { rootId: id, path, offset: 0 })
+    const first = await orca.plugin.request('lev.read', { rootId: id, path, offset: 0 })
+    if (!active()) return
     const bytes = new Uint8Array(first.size)
     let filled = base64ToBytes(first.data, bytes, 0)
     while (filled < first.size) {
-      if (openPath !== path) return // another file was opened meanwhile
       const chunk = await orca.plugin.request('lev.read', { rootId: id, path, offset: filled })
+      if (!active()) return
+      // A save between chunks invalidates this read. The next poll retries the newest revision.
+      if (chunk.revision !== first.revision) return
       const n = base64ToBytes(chunk.data, bytes, filled)
       if (n === 0) break
       filled += n
-      first = chunk
     }
-    if (openPath !== path) return
+    fileRevision = first.revision
     const name = path.slice(path.lastIndexOf('/') + 1)
     const dot = name.lastIndexOf('.')
     const data = bytes.subarray(0, filled)
@@ -1294,13 +1405,20 @@ async function openFile(path: string): Promise<void> {
       return
     }
     // No suffix: pass the whole name so Dockerfile, Makefile and the like still get highlighted.
-    showFile(data, dot > 0 ? name.slice(dot + 1) : name, name)
+    showFile(data, dot > 0 ? name.slice(dot + 1) : name, name, updatedRevision !== undefined)
   } catch (err) {
-    if (openPath === path) showMessage(`Could not read ${path}: ${errorText(err)}`)
+    if (active()) {
+      fileRevision = updatedRevision ?? null
+      showMessage(`Could not read ${path}: ${errorText(err)}`)
+    }
+  } finally {
+    if (request === readId) readingFile = false
   }
 }
 
 function backToList(): void {
+  readId++
+  readingFile = false
   viewerView.hidden = true
   filesView.hidden = false
   // Reveal the file that was open: its folders open, its row marked and scrolled into view.

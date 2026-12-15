@@ -7,7 +7,7 @@ Trình duyệt file và trình xem **chỉ đọc** cho Orca, đọc mọi file 
 Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải của Orca), sau đó:
 1. Panel mở theo **workspace đang focus trong Orca** và tự đổi theo. Muốn xem **thư mục bất kỳ trên máy**: bấm **📂** để chọn bằng hộp chọn thư mục của Windows, hoặc gõ/dán đường dẫn vào ô trên cùng rồi Enter (chấp nhận dấu ngoặc kép và link `file://`; dán đường dẫn một file thì mở luôn file đó). Nút `⌂` để quay lại theo workspace của Orca. Khi gõ sẽ hiện danh sách gợi ý thư mục/file bên trong (↑/↓, Enter hoặc Tab để chọn; chọn thư mục thì đi sâu tiếp, chọn file thì mở luôn).
 2. File hiện dạng **cây thư mục** của thư mục ở ô đường dẫn (thư mục trước, bên phải là số file/dung lượng; bấm hoặc →/← để mở/đóng, ⊟ để thu gọn hết; quay lại từ file sẽ tự mở tới file đó). Gõ vào ô lọc để tìm theo tên file hoặc thư mục; các thư mục khớp hiện thành gợi ý, chọn một thư mục để chỉ xem file trong đó.
-3. Bấm vào file để mở. Nút `← Files` hoặc `Alt+←` để quay lại danh sách; nút `↻` để đọc lại file từ đĩa.
+3. Bấm vào file để mở. Cây thư mục, kết quả tìm kiếm và file đang xem tự cập nhật khi dữ liệu trên đĩa thay đổi. Nút `← Files` hoặc `Alt+←` để quay lại danh sách. Bấm `↻` để đọc lại ngay.
 4. **Lịch sử (chung toàn plugin):** thư mục đã mở là chip dưới ô đường dẫn, từ khoá đã dùng là chip dưới ô lọc; bấm để dùng lại, `×` xoá một mục, **Clear** xoá hết. Ô lọc trống thì **Recent files** của mọi thư mục hiện trên cùng (file ở thư mục khác sẽ tự chuyển sang thư mục đó). Hàng chip cuộn ngang khi hết chỗ. Bấm mũi tên ở **Recent files** để mở hoặc thu gọn. Plugin lưu cục bộ tối đa 10 thư mục, 10 từ khoá và 10 file.
 5. **Đến dòng:** ô **Line** hoặc `Ctrl+G` rồi Enter: `120`, `120:5`, `-1` (dòng cuối), `+10` / `-10` (tính từ dòng đang chọn).
 6. **Quản lý file trong cây:** **chuột phải** vào file/thư mục: **New file… / New folder…** (tạo trong thư mục đó), **Copy name / Copy path / Copy relative path**, **Reveal in File Explorer**, **Rename…** (`F2`), **Duplicate** (tạo `tên copy.đuôi`), **Delete** (`Del`, hỏi xác nhận, chuyển vào **Thùng rác** nên khôi phục được). Chuột phải vào khoảng trống để thao tác ở thư mục gốc. `Shift+Alt+C` copy đường dẫn của dòng đang chọn.
@@ -20,6 +20,8 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
 | Loại file | **Mọi file** (tô màu riêng cho `.frm .bas .cls .ctl` · `.vbp .ini` · `.sql`, còn lại là Plain; file nhị phân vẫn hiện trong cây nhưng làm mờ kèm nhãn `binary`, mở ra thì báo không chuyển được) |
 | Encoding | **45 loại**, chia nhóm: Unicode (UTF-8, UTF-16 LE/BE, UTF-32 LE/BE) · Nhật (Shift-JIS strict, CP932, EUC-JP, ISO-2022-JP) · Trung (GBK, GB18030, Big5) · Hàn (EUC-KR) · Tây Âu, Trung Âu, Kirin, Hy Lạp, Thổ, Do Thái, Ả Rập, Thái, Việt (Windows-125x, ISO-8859-x, KOI8, Mac) · DOS (CP437, IBM866) · ISO-8859-1 strict, US-ASCII, x-user-defined. Tự nhận diện: Unicode và tiếng Nhật, không khớp loại nào thì **mặc định UTF-8**; loại khác chọn tay. Convert đề xuất đích **UTF-8** |
 | Tô màu | **60+ ngôn ngữ** (Web, họ C, script, functional, legacy như COBOL/Fortran/Pascal/RPG/JCL, cấu hình, Markdown, Diff…), tự chọn theo đuôi hoặc tên file (`Dockerfile`, `Makefile`) |
+| Đọc Markdown | File Markdown tối đa 1 MiB tự mở ở **Preview**. Bấm **Source** để xem số dòng và tìm kiếm. Ảnh hiện dưới dạng văn bản thay thế. |
+| Xoá nhiều mục | Chọn file hoặc thư mục bằng Ctrl/Cmd+click hoặc Shift+click. Nhấn `Del` hoặc chuột phải vào một mục đã chọn → **Delete selected items…**, rồi xác nhận chuyển vào Thùng rác. |
 | Quyền | `trusted-worker` + `workspace:read` (danh sách workspace và đường dẫn) + `storage:own` (lịch sử, cục bộ) + `agent:read`, `terminal:send` (Hỏi AI: liệt kê agent, gõ câu hỏi) + `workspace:write` (để chuyển sang khung agent hoặc mở file trong trình chỉnh sửa Orca). Không có network |
 | Orca | `>= 1.4.291`, đã thử trên 1.4.304 |
 
@@ -56,7 +58,7 @@ Khi chọn encoding thủ công:
 
 | Thao tác | Cách làm |
 |---|---|
-| Chỉnh sửa file đang xem | Bấm **Edit in Orca** (biểu tượng bút chì cạnh nút tải lại). Orca mở file trong trình chỉnh sửa của workspace cục bộ. |
+| Chỉnh sửa file đang xem | Bấm **Edit in Orca** (biểu tượng bút chì cạnh nút tải lại) để đưa tab chỉnh sửa lên trước trong cùng cửa sổ Orca. Markdown mở ở chế độ mã nguồn. File cần nằm trong một workspace cục bộ của Orca. |
 | Hỏi AI về file hoặc thư mục | Chuột phải trong cây rồi chọn **Ask AI…**. Dùng Ctrl/Cmd+click, Shift+click hoặc **Add to selection** để hỏi về nhiều mục cùng lúc. Hộp thoại cho xem các đường dẫn sẽ gửi. |
 | Dùng lại prompt | Trong **Ask AI**, mở **Choose a prompt…** để chọn mẫu hoặc prompt đã lưu. Bấm **Save prompt…** để đặt tên và lưu câu hỏi đang nhập. Chuột phải trong ô câu hỏi hoặc bấm Shift+F10 để chèn prompt tại con trỏ. Plugin lưu danh sách trên máy. Biểu tượng **Prompt library** dưới các nút thư mục cho phép thêm, sửa hoặc xóa prompt và bấm mũi tên để gửi. Thư viện chọn sẵn chat có hoạt động gần nhất trong workspace hiện tại. Dùng `<TÊN_BIẾN>` để thêm biến. Khi gửi hoặc sao chép, plugin yêu cầu điền các biến trước. Trong thư viện, **Send & next** gửi prompt và mở lại form trống để điền lượt tiếp theo. |
 | Đổi encoding hiển thị | Dropdown **Encoding** (`Auto (…)` = encoding nhận diện được) |
@@ -93,13 +95,13 @@ Mọi bộ mã hoá được dựng bằng cách đảo ngược bộ giải mã
 
 - Viewer chỉ hiển thị bytes worker gửi lên, không có lệnh ghi ngược, nên file gốc giữ nguyên encoding và nội dung. Bản chuyển đổi chỉ được ghi qua `orca.files.saveAs`, ra file mới do bạn chọn sau khi bấm nút.
 - Plugin không gọi mạng. Toàn bộ việc giải mã dùng `TextDecoder` của trình duyệt, không có thư viện ngoài.
-- Nội dung file được escape trước khi đưa vào HTML (có test riêng), nên file nguồn không thể chèn markup vào viewer.
+- Văn bản nguồn và HTML thô trong Markdown được escape trước khi hiển thị (có test riêng).
 - File thay đổi ngoài Orca thì bấm `↻` để đọc lại; encoding đã chọn thủ công được giữ nguyên.
 
 ## Phát triển
 
 ```sh
-orca plugin test .        # 99 test: encoding, convert, tokenizer, search, escape, loại file, worker (kể cả chặn đường dẫn)
+orca plugin test .        # encoding, chuyển đổi, Markdown, tìm kiếm, loại file, worker
 orca plugin validate .
 orca plugin check .
 orca plugin dev load .    # cần --approve <fingerprint> do Orca in ra

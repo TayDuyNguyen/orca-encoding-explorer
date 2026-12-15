@@ -2,8 +2,9 @@
 // an npm install. Orca runs the worker in Node, where these modules exist.
 declare module 'node:fs/promises' {
   export type Dirent = { name: string; isDirectory(): boolean; isFile(): boolean }
-  export type Stats = { size: number; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }
+  export type Stats = { size: number; mtimeMs: number; ctimeMs: number; ino: number; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }
   export type FileHandle = {
+    stat(): Promise<Stats>
     read(buffer: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>
     close(): Promise<void>
   }
@@ -22,6 +23,12 @@ declare module 'node:fs/promises' {
   export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
   /** Tests only: the worker itself never creates links. */
   export function symlink(target: string, path: string, type?: 'file' | 'dir' | 'junction'): Promise<void>
+}
+
+declare module 'node:fs' {
+  export type FSWatcher = { close(): void; on(event: 'error', listener: (error: Error) => void): void }
+  export function watch(path: string, options: { recursive: boolean; persistent: boolean },
+    listener: (event: 'rename' | 'change', filename: string | null) => void): FSWatcher
 }
 
 declare module 'node:path' {
