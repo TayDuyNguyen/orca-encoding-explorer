@@ -762,8 +762,8 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
     }
   })
 
-  orca.panels.handle('lev.fs', async ({ rootId, op, path, name }) =>
-    fileOp((await focusedRoot(orca, rootId, opened)).path, op, path, name)
+  orca.panels.handle('lev.fs', async ({ rootId, op, path, name, destination }) =>
+    fileOp((await focusedRoot(orca, rootId, opened)).path, op, path, op === 'move' ? destination : name)
   )
   orca.panels.handle('lev.git', async ({ rootId }) => gitStatus((await focusedRoot(orca, rootId, opened)).path))
   orca.panels.handle('lev.dir', async ({ rootId, path }) => {

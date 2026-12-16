@@ -98,12 +98,60 @@ test('fileops: duplicate a file and a folder', () =>
     assert.deepEqual(await names(root, 'src copy'), ['a copy 2.txt', 'a copy.txt', 'a.txt'])
   }))
 
+test('fileops: move a file between folders and back to the root', () =>
+  withRoot(async (root) => {
+    await mkdir(join(root, 'docs'))
+    assert.deepEqual(await fileOp(root, 'move', 'src/a.txt', 'docs'), { path: 'docs/a.txt' })
+    assert.deepEqual(await names(root, 'src'), [])
+    assert.deepEqual(await names(root, 'docs'), ['a.txt'])
+    await refused(() => fileOp(root, 'move', 'docs/a.txt', 'docs'), 'invalid_params')
+    await refused(() => fileOp(root, 'move', 'docs/a.txt', '../'), 'invalid_params')
+    await refused(() => fileOp(root, 'move', 'docs/a.txt', 'docs/a.txt'), 'invalid_params')
+    assert.deepEqual(await fileOp(root, 'move', 'docs/a.txt', ''), { path: 'a.txt' })
+    assert.deepEqual(await names(root, 'docs'), [])
+    assert.deepEqual(await names(root, ''), ['a.txt', 'docs', 'src'])
+  }))
+
+test('fileops: move a folder with its children without overwriting or nesting it in itself', () =>
+  withRoot(async (root) => {
+    await mkdir(join(root, 'src', 'child'))
+    await writeFile(join(root, 'src', 'child', 'sample.txt'), 'sample')
+    await mkdir(join(root, 'docs'))
+    await mkdir(join(root, 'docs', 'src'))
+    await mkdir(join(root, 'other'))
+    await writeFile(join(root, 'other', 'src'), 'existing file')
+    await refused(() => fileOp(root, 'move', 'src', 'src'), 'invalid_params')
+    await refused(() => fileOp(root, 'move', 'src', 'src/child'), 'invalid_params')
+    await refused(() => fileOp(root, 'move', 'src', 'docs'), 'exists')
+    await refused(() => fileOp(root, 'move', 'src', 'other'), 'exists')
+    assert.deepEqual(await fileOp(root, 'move', 'src', 'docs/src'), { path: 'docs/src/src' })
+    assert.deepEqual(await names(root, 'docs/src/src'), ['a.txt', 'child'])
+    assert.deepEqual(await names(root, 'docs/src/src/child'), ['sample.txt'])
+    assert.deepEqual(await names(root, ''), ['docs', 'other'])
+    assert.deepEqual(await fileOp(root, 'move', 'docs/src/src', ''), { path: 'src' })
+  }))
+
+test('fileops: concurrent moves to the same name preserve the other source', () =>
+  withRoot(async (root) => {
+    await mkdir(join(root, 'docs'))
+    await writeFile(join(root, 'docs', 'a.txt'), 'B')
+    const paths = ['src/a.txt', 'docs/a.txt']
+    const outcomes = await Promise.allSettled(paths.map((path) => fileOp(root, 'move', path, '')))
+    assert.equal(outcomes.filter((outcome) => outcome.status === 'fulfilled').length, 1)
+    const refusedMove = outcomes.findIndex((outcome) => outcome.status === 'rejected')
+    const failure = outcomes[refusedMove] as PromiseRejectedResult
+    assert.equal(failure.reason.code, 'exists')
+    assert.deepEqual(await names(root, paths[refusedMove].split('/')[0]), ['a.txt'])
+    assert.deepEqual(await names(root, ''), ['a.txt', 'docs', 'src'])
+  }))
+
 test('fileops: a folder linked from outside the root is refused', () =>
   withRoot(async (root) => {
     const outside = await mkdtemp(join(tmpdir(), 'lev-out-'))
     try {
       await symlink(outside, join(root, 'link'), 'junction')
       await refused(() => fileOp(root, 'newFile', 'link', 'x.txt'), 'not_permitted')
+      await refused(() => fileOp(root, 'move', 'src/a.txt', 'link'), 'not_permitted')
       await refused(() => fileOp(root, 'duplicate', 'link'), 'not_permitted')
     } finally {
       await rm(outside, { recursive: true, force: true })

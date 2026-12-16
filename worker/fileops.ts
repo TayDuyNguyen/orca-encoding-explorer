@@ -1,19 +1,19 @@
 /**
- * File operations behind the tree's right-click menu: new file / folder, rename, duplicate, move to
+ * File operations behind the tree: new file / folder, rename, move, duplicate, move to
  * the Recycle Bin, reveal in the system file manager. The viewer itself stays read-only.
  *
  * Safety rules:
  * - Paths come from the panel relative to the root; the parent folder is resolved with realpath and
  *   must be inside the root, and the entry is then addressed as parent + its own name, so a link is
  *   renamed or deleted itself and never the file it points to.
- * - Nothing is ever overwritten: create, rename and duplicate refuse an existing target.
+ * - Create, rename, move and duplicate refuse an existing target.
  * - Delete goes to the Recycle Bin (Windows), so the user can restore it. There is no permanent delete.
  */
 import { spawn } from 'node:child_process'
-import { copyFile, cp, lstat, mkdir, open, readdir, realpath, rename } from 'node:fs/promises'
+import { copyFile, cp, link, lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-export type FsOp = 'newFile' | 'newFolder' | 'rename' | 'duplicate' | 'delete' | 'reveal'
+export type FsOp = 'newFile' | 'newFolder' | 'rename' | 'move' | 'duplicate' | 'delete' | 'reveal'
 
 type Refusal = Error & { code: string }
 const refuse = (code: string, message: string): Refusal => Object.assign(new Error(message), { code })
@@ -125,13 +125,46 @@ async function moveToTrash(full: string): Promise<void> {
   if (await exists(full)) throw refuse('failed', 'It could not be moved to the Recycle Bin (in use, or no permission).')
 }
 
-/** Runs one operation; returns the root-relative path of the new or renamed entry, if any. */
-export async function fileOp(rootPath: string, op: FsOp, rel: unknown, name?: unknown): Promise<{ path: string | null }> {
+async function moveDirectory(from: string, to: string, name: string): Promise<void> {
+  const collision = () => refuse('exists', `"${name}" already exists in the destination folder.`)
+  if (process.platform === 'win32') {
+    if (await exists(to)) throw collision()
+    // Directory.Move refuses existing destinations, including empty folders and regular files.
+    const result = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      "$ErrorActionPreference = 'Stop'; [IO.Directory]::Move($env:LEV_SOURCE, $env:LEV_TARGET)"],
+      { LEV_SOURCE: from, LEV_TARGET: to })
+    if (result === 0) return
+    if (await exists(to)) throw collision()
+    throw refuse('failed', 'The folder could not be moved. Check permissions and that both folders are on the same volume.')
+  }
+
+  // POSIX rename can replace an empty folder. Reserve this pathname exclusively for the move.
+  try {
+    await mkdir(to)
+  } catch (error) {
+    if ((error as { code?: string }).code === 'EEXIST') throw collision()
+    throw error
+  }
+  const reserved = await lstat(to)
+  try {
+    await rename(from, to)
+  } catch (error) {
+    try {
+      if (await exists(to) && (await lstat(to)).ino === reserved.ino) await rmdir(to)
+    } catch {
+      throw refuse('failed', 'The move could not be completed. Check the destination folder before retrying.')
+    }
+    throw error
+  }
+}
+
+/** Runs one operation; returns the root-relative path of the created or relocated entry, if any. */
+export async function fileOp(rootPath: string, op: FsOp, rel: unknown, argument?: unknown): Promise<{ path: string | null }> {
   switch (op) {
     case 'newFile':
     case 'newFolder': {
       if (typeof rel !== 'string') throw refuse('invalid_params', 'A folder is required.')
-      const clean = checkName(name)
+      const clean = checkName(argument)
       const { dir } = await folderIn(rootPath, rel)
       const target = join(dir, clean)
       if (await exists(target)) throw refuse('exists', `"${clean}" already exists here.`)
@@ -140,7 +173,7 @@ export async function fileOp(rootPath: string, op: FsOp, rel: unknown, name?: un
       return { path: joinRel(rel, clean) }
     }
     case 'rename': {
-      const clean = checkName(name)
+      const clean = checkName(argument)
       const entry = await entryIn(rootPath, rel)
       if (clean === entry.name) return { path: joinRel(entry.parentRel, clean) }
       const target = join(dirname(entry.full), clean)
@@ -152,6 +185,50 @@ export async function fileOp(rootPath: string, op: FsOp, rel: unknown, name?: un
       }
       await rename(entry.full, target)
       return { path: joinRel(entry.parentRel, clean) }
+    }
+    case 'move': {
+      if (typeof argument !== 'string') throw refuse('invalid_params', 'Choose a destination folder.')
+      const entry = await entryIn(rootPath, rel)
+      const source = await lstat(entry.full)
+      if (!source.isFile() && !source.isDirectory()) throw refuse('invalid_params', 'Only regular files and folders can be moved.')
+      const { dir } = await folderIn(rootPath, argument)
+      const target = join(dir, entry.name)
+      if (relative(dirname(entry.full), dir) === '') {
+        throw refuse('invalid_params', 'The item is already in this folder.')
+      }
+      if (source.isDirectory()) {
+        const inside = relative(entry.full, dir)
+        if (!inside || (!isAbsolute(inside) && inside !== '..' && !inside.startsWith(`..${sep}`))) {
+          throw refuse('invalid_params', 'A folder cannot be moved into itself or one of its subfolders.')
+        }
+        await moveDirectory(entry.full, target, entry.name)
+        return { path: joinRel(argument, entry.name) }
+      }
+      // A hard link reserves the destination atomically and preserves the file's data and metadata.
+      try {
+        await link(entry.full, target)
+      } catch (error) {
+        const code = (error as { code?: string }).code
+        if (code === 'EEXIST') throw refuse('exists', `"${entry.name}" already exists in the destination folder.`)
+        if (code === 'EXDEV' || code === 'ENOTSUP') {
+          throw refuse('unavailable', 'Move requires folders on the same volume with hard link support.')
+        }
+        throw error
+      }
+      try {
+        if ((await lstat(entry.full)).ino !== source.ino || (await lstat(target)).ino !== source.ino) {
+          throw refuse('conflict', 'The file changed during the move.')
+        }
+        await unlink(entry.full)
+      } catch (error) {
+        try {
+          if (await exists(target) && (await lstat(target)).ino === source.ino) await unlink(target)
+        } catch {
+          throw refuse('failed', 'The move could not be completed. Check both folders before retrying.')
+        }
+        throw error
+      }
+      return { path: joinRel(argument, entry.name) }
     }
     case 'duplicate': {
       const entry = await entryIn(rootPath, rel)

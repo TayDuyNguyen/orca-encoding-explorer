@@ -5,7 +5,8 @@
  * searches, folders and files is kept for the whole plugin.
  */
 import '../shared/protocol'
-import { onAsk, setClipboardWriter, showFile, showMessage, viewerRoot } from '../editor/viewer'
+import { onAsk, setClipboardWriter, showBinary, showFile, showMessage, viewerRoot } from '../editor/viewer'
+import { imageMime } from '../editor/binary'
 import { detectBom, detectEncoding } from '../editor/encoding'
 import { RecentStore } from './recent'
 import { icon, type IconName } from '../shared/icons'
@@ -47,6 +48,10 @@ html, body { height: 100%; }
   margin: 0 4px; border: 0; border-radius: 5px; background: none; text-align: left; padding: 0 8px 0 6px;
   cursor: pointer; white-space: nowrap; font-size: 13px; color: var(--orca-foreground, #e6e6e6); }
 .trow:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 7%, transparent); }
+.list .drop-target {
+  background: color-mix(in srgb, var(--orca-primary, #3b82f6) 22%, transparent);
+  outline: 1px solid var(--orca-ring, #3b82f6); outline-offset: -1px;
+}
 .trow:focus-visible { outline: 1px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
 .trow.current { background: color-mix(in srgb, var(--orca-primary, #0e639c) 28%, transparent); }
 .trow.trow-selected { background: color-mix(in srgb, var(--orca-primary, #0e639c) 28%, transparent);
@@ -309,6 +314,9 @@ document.body.append(h('div', { className: 'pane' }, filesView, viewerView))
 let files: Array<{ path: string; size: number }> = []
 let truncated = false
 let openPath: string | null = null
+let draggedEntry: { root: string; path: string } | null = null
+let dropTarget: HTMLElement | null = null
+let redrawAfterDrag = false
 let fileRevision: string | null = null
 let readId = 0
 let readingFile = false
@@ -339,6 +347,10 @@ function message(text: string): void {
 }
 
 function renderList(): void {
+  if (draggedEntry) {
+    redrawAfterDrag = true
+    return
+  }
   const terms = filter.value.toLowerCase().split(/\s+/).filter(Boolean)
   let rows: Row[]
   let more = 0
@@ -569,7 +581,9 @@ function lazyRows(): { rows: Row[]; more: number } | null {
 /** The Material Icon Theme icon of a file or folder (folders have an open variant). */
 function kindIcon(name: string, isDir = false, open = false): HTMLElement {
   const span = h('span', { className: 'kind' })
-  span.append(isDir ? folderImg(name, open) : fileImg(name))
+  const img = isDir ? folderImg(name, open) : fileImg(name)
+  img.draggable = false
+  span.append(img)
   return span
 }
 
@@ -640,11 +654,12 @@ function treeRow(row: Row): HTMLElement {
     'button',
     {
       type: 'button',
+      draggable: true,
       className: `trow ${isDir ? 'dir' : 'file'}${binary ? ' binary' : ''}${!isDir && row.path === openPath ? ' current' : ''}${g ? ` git-${g}` : ''}`,
       title:
         (isDir
           ? `${row.path}${row.count >= 0 ? ` · ${row.count.toLocaleString()} files` : ''}`
-          : `${row.path} · ${formatSize(row.size)}${binary ? ' · binary file: cannot be shown as text or converted' : ''}`) +
+          : `${row.path} · ${formatSize(row.size)}${binary ? ' · binary file: opens as an image or hex dump' : ''}`) +
         (g ? ` · git: ${isDir && g !== 'I' && g !== 'U' ? `contains ${GIT_LABEL[g].toLowerCase()} files` : GIT_LABEL[g]}` : '')
     },
     guides(row.depth),
@@ -667,6 +682,14 @@ function treeRow(row: Row): HTMLElement {
   node.dataset.kind = row.kind
   markSelection(node)
   if (isDir) node.setAttribute('aria-expanded', String(row.open))
+  node.addEventListener('dragstart', (e) => {
+    if (!rootId || !e.dataTransfer) return
+    draggedEntry = { root: rootId, path: row.path }
+    e.dataTransfer.effectAllowed = 'copyMove'
+    e.dataTransfer.setData(ENTRY_DRAG_TYPE, row.path)
+    e.dataTransfer.setData('text/plain', absPath(row.path))
+  })
+  node.addEventListener('dragend', () => finishEntryDrag())
   node.addEventListener('click', (event) => {
     if (event.ctrlKey || event.metaKey || event.shiftKey) {
       selectRow(node, event.shiftKey, event.ctrlKey || event.metaKey)
@@ -682,6 +705,59 @@ function treeRow(row: Row): HTMLElement {
   })
   return node
 }
+
+const ENTRY_DRAG_TYPE = 'application/x-encoding-explorer-entry'
+
+function markDropTarget(target: HTMLElement | null): void {
+  if (dropTarget === target) return
+  dropTarget?.classList.remove('drop-target')
+  dropTarget = target
+  dropTarget?.classList.add('drop-target')
+}
+
+function finishEntryDrag(): void {
+  draggedEntry = null
+  markDropTarget(null)
+  if (redrawAfterDrag) {
+    redrawAfterDrag = false
+    renderList()
+  }
+}
+
+function dropFolder(e: DragEvent): { element: HTMLElement; path: string } | null {
+  if (!draggedEntry || draggedEntry.root !== rootId || !e.dataTransfer?.types.includes(ENTRY_DRAG_TYPE)) return null
+  const element = e.target instanceof Element ? e.target.closest<HTMLElement>('.trow.dir, .tree-head') : null
+  if (!element || (element.classList.contains('tree-head') && filter.value.trim())) return null
+  const path = element.dataset.path ?? ''
+  if (path === parentOf(draggedEntry.path) || under(path, draggedEntry.path)) return null
+  return { element, path }
+}
+
+list.addEventListener('dragover', (e) => {
+  const folder = dropFolder(e)
+  markDropTarget(folder?.element ?? null)
+  if (!folder || !e.dataTransfer) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'move'
+})
+
+list.addEventListener('dragleave', (e) => {
+  if (!(e.relatedTarget instanceof Node) || !dropTarget?.contains(e.relatedTarget)) markDropTarget(null)
+})
+
+list.addEventListener('drop', (e) => {
+  const folder = dropFolder(e)
+  const entry = draggedEntry
+  if (!entry) return
+  e.preventDefault()
+  const internal = e.dataTransfer?.getData(ENTRY_DRAG_TYPE) === entry.path
+  finishEntryDrag()
+  if (folder && internal) {
+    void moveEntry(entry.root, entry.path, folder.path).then((error) => {
+      if (error) notify(error, true)
+    })
+  }
+})
 
 function toggleDir(path: string, open: boolean): void {
   if (filter.value.trim()) return // a filter shows every matching folder open
@@ -738,7 +814,7 @@ list.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------------------------------------
 // Right-click menu on the tree: new, rename, duplicate, delete (Recycle Bin), copy paths, reveal
 // ---------------------------------------------------------------------------------------------
-type FsOp = 'newFile' | 'newFolder' | 'rename' | 'duplicate' | 'delete' | 'reveal'
+type FsOp = 'newFile' | 'newFolder' | 'rename' | 'move' | 'duplicate' | 'delete' | 'reveal'
 /** The row created or renamed last: it pulses once and is scrolled into view. */
 let justMade: string | null = null
 const IS_MAC = /mac/i.test(navigator.platform)
@@ -805,7 +881,7 @@ async function reloadDir(path: string, redraw = true): Promise<void> {
 /** Keeps the tree, the search index, open folders and the open file in step after a change. */
 function afterChange(op: FsOp, from: string, to: string | null, refresh = true): void {
   const set = openDirs()
-  if (op === 'delete' || op === 'rename') {
+  if (op === 'delete' || op === 'rename' || op === 'move') {
     for (const [path, kind] of [...selectedPaths]) {
       if (!under(path, from)) continue
       selectedPaths.delete(path)
@@ -817,11 +893,11 @@ function afterChange(op: FsOp, from: string, to: string | null, refresh = true):
     for (const key of [...set]) {
       if (!under(key, from)) continue
       set.delete(key)
-      if (op === 'rename' && to) set.add(moved(key, from, to))
+      if (to) set.add(moved(key, from, to))
     }
     if (op === 'delete') files = files.filter((f) => !under(f.path, from))
     else if (to) files = files.map((f) => (under(f.path, from) ? { ...f, path: moved(f.path, from, to) } : f))
-    if (openPath && under(openPath, from)) openPath = op === 'rename' && to ? moved(openPath, from, to) : null
+    if (openPath && under(openPath, from)) openPath = to ? moved(openPath, from, to) : null
   } else if (to && op === 'newFile') files = [...files, { path: to, size: 0 }]
   else if (to && op === 'duplicate') {
     const copies = files.filter((f) => under(f.path, from)).map((f) => ({ ...f, path: moved(f.path, from, to) }))
@@ -887,6 +963,39 @@ function renameEntry(path: string, isDir: boolean): void {
       } catch (err) {
         return errorText(err)
       }
+    }
+  })
+}
+
+async function moveEntry(id: string, path: string, destination: string): Promise<string | null> {
+  if (id !== rootId) return 'The open folder changed.'
+  try {
+    const { path: target } = await orca.plugin.request('lev.fs', { rootId: id, op: 'move', path, destination })
+    if (!target) return 'The item could not be moved.'
+    if (id === rootId) {
+      afterChange('move', path, target)
+      notify(`Moved ${nameOfPath(target)} to ${destination || 'the root folder'}`)
+    }
+    return null
+  } catch (err) {
+    return errorText(err)
+  }
+}
+
+function promptMoveEntry(path: string, isDir: boolean): void {
+  if (!rootId) return
+  const id = rootId
+  void openSmallDialog({
+    title: 'Move to Folder',
+    mark: 'folder-open',
+    where: absPath(path),
+    text: 'Enter a folder path relative to the open folder. Use . for the root folder.',
+    input: { value: parentOf(path) || '.', check: (value) => value.trim() ? null : 'Enter a destination folder.' },
+    ok: isDir ? 'Move folder' : 'Move file',
+    run: async (value) => {
+      const destination = value.replace(/\\/g, '/')
+      if (destination.startsWith('/')) return 'Enter a path relative to the open folder.'
+      return moveEntry(id, path, destination === '.' ? '' : destination.replace(/\/+$/, ''))
     }
   })
 }
@@ -1013,7 +1122,10 @@ function openRowMenu(path: string, isDir: boolean, x: number, y: number, from: H
     'sep',
     ...copyItems(path),
     'sep',
-    { label: 'Rename…', icon: 'pencil', kbd: 'F2', run: () => renameEntry(path, isDir) },
+    { label: 'Rename…', icon: 'pencil', kbd: 'F2', run: () => renameEntry(path, isDir) }
+  )
+  items.push(
+    { label: 'Move to Folder…', icon: 'folder-open', run: () => promptMoveEntry(path, isDir) },
     { label: 'Duplicate', icon: 'copy-plus', run: () => void duplicateEntry(path) },
     { label: 'Delete', icon: 'trash-2', kbd: 'Del', danger: true, run: () => deleteEntry(path, isDir) }
   )
@@ -1204,6 +1316,8 @@ function setSource(text: string, path: string, error = false): void {
 
 /** Switches to a new root: clears the list and returns to it from the viewer. */
 function enterRoot(id: string | null, path: string): void {
+  redrawAfterDrag = false
+  finishEntryDrag()
   if (id !== rootId) clearSelection()
   rootId = id
   rootPath = path
@@ -1400,8 +1514,9 @@ async function openFile(path: string, updatedRevision?: string): Promise<void> {
     const name = path.slice(path.lastIndexOf('/') + 1)
     const dot = name.lastIndexOf('.')
     const data = bytes.subarray(0, filled)
-    if (looksBinary(data)) {
-      showMessage(`Cannot be converted: ${name} is a binary file (${formatSize(data.length)}). It has no text encoding, so it is not shown as text and cannot be converted.`)
+    // No text encoding: images are drawn, anything else opens as a hex dump.
+    if (looksBinary(data) || imageMime(data)) {
+      showBinary(data, name, updatedRevision !== undefined)
       return
     }
     // No suffix: pass the whole name so Dockerfile, Makefile and the like still get highlighted.

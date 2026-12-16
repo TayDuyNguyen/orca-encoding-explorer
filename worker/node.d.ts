@@ -15,6 +15,9 @@ declare module 'node:fs/promises' {
   export function open(path: string, flags: 'r' | 'wx'): Promise<FileHandle>
   export function lstat(path: string): Promise<Stats>
   export function rename(from: string, to: string): Promise<void>
+  export function link(from: string, to: string): Promise<void>
+  export function unlink(path: string): Promise<void>
+  export function rmdir(path: string): Promise<void>
   export function copyFile(from: string, to: string, mode?: number): Promise<void>
   export function cp(from: string, to: string, options?: { recursive?: boolean; errorOnExist?: boolean; force?: boolean }): Promise<void>
   export function mkdtemp(prefix: string): Promise<string>

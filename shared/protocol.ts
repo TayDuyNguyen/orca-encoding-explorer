@@ -58,12 +58,12 @@ declare module 'orca' {
       output: GitStatus
     }
     /**
-     * The tree's right-click menu: create, rename, duplicate, move to the Recycle Bin, reveal.
+     * Tree operations: create, rename, move, duplicate, move to the Recycle Bin, reveal.
      * `path` is the entry (or, for newFile / newFolder, the folder to create in; "" = root).
-     * Returns the path of the new or renamed entry.
+     * Move uses a root-relative destination folder ("" = root). Returns the created or relocated path.
      */
     'lev.fs': {
-      input: { rootId: string; op: 'newFile' | 'newFolder' | 'rename' | 'duplicate' | 'delete' | 'reveal'; path: string; name?: string }
+      input: { rootId: string; op: 'newFile' | 'newFolder' | 'rename' | 'move' | 'duplicate' | 'delete' | 'reveal'; path: string; name?: string; destination?: string }
       output: { path: string | null }
     }
     /** SVG sources of Material Icon Theme icons, by icon name (unknown names are left out). */

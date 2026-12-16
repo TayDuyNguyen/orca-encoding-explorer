@@ -30,6 +30,8 @@ import {
 } from './highlight'
 import { findMatches, type Match, type SearchOptions, parseLineTarget } from './search'
 import { renderMarkdown } from './markdown'
+import { findMarkdownMatches } from './markdown-search'
+import { HEX_PAGE_BYTES, dataUrl, hexDump, imageFormat, imageMime } from './binary'
 import { icon, type IconName } from '../shared/icons'
 import { EOL_MODES, TARGETS, convertText, targetLabel, type ConvertResult, type EolMode, type TargetId } from './convert'
 
@@ -96,9 +98,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   background: color-mix(in srgb, #22c55e 14%, transparent); color: #4ade80;
 }
 html.light .ro { color: #15803d; }
-.search { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
-.search .field { flex: 0 1 220px; }
-.search .field.goto-field { flex: 0 0 120px; }
+.search { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 100%; margin-left: auto; }
+.search .field { flex: 1 1 160px; }
+.search .field.goto-field { flex: 0 1 120px; }
+.search-actions { display: inline-flex; align-items: center; gap: 4px; }
 .search .tog { width: 28px; padding: 0; }
 .goto[aria-invalid="true"] { border-color: var(--orca-destructive, #c33); }
 .count { min-width: 56px; text-align: right; color: var(--orca-muted-foreground, #aaa); font-variant-numeric: tabular-nums; font-size: 11px; }
@@ -141,6 +144,25 @@ html.light .row.selected .ln { color: #0369a1; }
 .markdown-mode { display: inline-flex; gap: 2px; }
 .markdown-mode button { padding-inline: 8px; }
 .markdown-pane { flex: 1; min-width: 0; overflow: auto; }
+.binary-mode { display: inline-flex; gap: 2px; }
+.binary-mode button { padding-inline: 8px; }
+.binary-pane { flex: 1; min-width: 0; overflow: auto; outline: none; }
+.binary-pane > [hidden] { display: none; }
+.binary-image { box-sizing: border-box; min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.binary-image img {
+  max-width: 100%; max-height: calc(100vh - 140px); object-fit: contain; cursor: zoom-in; image-rendering: auto;
+  background: repeating-conic-gradient(rgba(128, 128, 128, .22) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+  box-shadow: 0 0 0 1px var(--orca-border, #333);
+}
+.binary-image.actual { display: block; }
+.binary-image.actual img { max-width: none; max-height: none; cursor: zoom-out; }
+.hexdump { padding: 8px 12px 16px; }
+.hexdump pre {
+  margin: 0; font: 13px/${LINE_HEIGHT}px var(--orca-font-mono, ui-monospace, Consolas, monospace);
+  white-space: pre; user-select: text;
+}
+.hexdump .more { margin-top: 10px; }
+.binary-note { padding: 4px 0 8px; color: var(--orca-muted-foreground, #aaa); }
 .markdown-body {
   box-sizing: border-box; max-width: 78ch; margin-inline: auto;
   padding: clamp(14px, 4vw, 36px); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere;
@@ -196,6 +218,8 @@ mark.hit { background: rgba(234, 179, 8, .45); color: inherit; border-radius: 2p
 mark.hit.current { background: #f97316; color: #fff; box-shadow: 0 0 0 2px rgba(249, 115, 22, .45); }
 mark.hit.current * { color: inherit !important; }
 html.light mark.hit { background: rgba(250, 204, 21, .55); }
+::highlight(markdown-match) { background-color: rgba(234, 179, 8, .45); }
+::highlight(markdown-current) { background-color: #f97316; color: #1e1e1e; }
 .t-kw { color: #569cd6; } .t-type { color: #4ec9b0; } .t-str { color: #ce9178; }
 .t-com { color: #6a9955; font-style: italic; } .t-num { color: #b5cea8; }
 .t-sec { color: #c586c0; font-weight: 600; } .t-key { color: #9cdcfe; } .t-op { color: #d4d4d4; }
@@ -275,7 +299,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(
 
 const encSelect = el('select', { title: 'Display encoding (the file is never re-encoded)' })
 const langSelect = el('select', { title: 'Syntax highlighting' })
-const query = el('input', { type: 'search', placeholder: 'Search (Ctrl+F)', spellcheck: false })
+const query = el('input', { type: 'search', placeholder: 'Find in file', ariaLabel: 'Find in file', title: 'Find in file (Ctrl+F)', spellcheck: false })
 const toggle = (name: IconName, title: string): HTMLButtonElement => {
   const b = el('button', { type: 'button', className: 'tog', title }, icon(name, 16))
   b.setAttribute('aria-label', title)
@@ -290,14 +314,15 @@ const lineInput = el('input', {
   type: 'text',
   className: 'goto',
   inputMode: 'numeric',
-  placeholder: 'Line (Ctrl+G)',
+  placeholder: 'Go to line',
+  ariaLabel: 'Go to line',
   title: 'Go to line (Ctrl+G): 120, -1 = last line, +10 / -10 = relative to the selected line',
   spellcheck: false
 })
 const caseBtn = toggle('case-sensitive', 'Match case')
 const wordBtn = toggle('whole-word', 'Whole word')
 const regexBtn = toggle('regex', 'Regular expression')
-const count = el('span', { className: 'count' })
+const count = el('span', { className: 'count', role: 'status' })
 const prevBtn = el('button', { type: 'button', className: 'icon-btn', title: 'Previous match (Shift+Enter)' }, icon('arrow-up', 15))
 const nextBtn = el('button', { type: 'button', className: 'icon-btn', title: 'Next match (Enter / F3)' }, icon('arrow-down', 15))
 const notice = el('div', { className: 'notice', hidden: true })
@@ -308,13 +333,28 @@ const markdownBody = el('article', { className: 'markdown-body' })
 const markdownPane = el('div', {
   className: 'markdown-pane', hidden: true, tabIndex: 0, role: 'region', ariaLabel: 'Markdown preview'
 }, markdownBody)
-const viewWrap = el('div', { className: 'view-wrap' }, view, ruler, markdownPane)
+const binaryImg = el('img', { alt: '' })
+const binaryImage = el('div', { className: 'binary-image', title: 'Click to switch between fit and actual size' }, binaryImg)
+const hexNote = el('div', { className: 'binary-note' })
+const hexPre = el('pre')
+const hexMore = el('button', { type: 'button', className: 'more' })
+const hexBox = el('div', { className: 'hexdump' }, hexNote, hexPre, hexMore)
+const binaryPane = el('div', {
+  className: 'binary-pane', hidden: true, tabIndex: 0, role: 'region', ariaLabel: 'File contents'
+}, binaryImage, hexBox)
+const viewWrap = el('div', { className: 'view-wrap' }, view, ruler, markdownPane, binaryPane)
+const imageBtn = el('button', { type: 'button', ariaPressed: 'true' }, 'Image')
+const hexBtn = el('button', { type: 'button', ariaPressed: 'false' }, 'Hex')
+const binaryMode = el('div', {
+  className: 'binary-mode', hidden: true, role: 'group', ariaLabel: 'Binary view'
+}, imageBtn, hexBtn)
 const previewBtn = el('button', { type: 'button', ariaPressed: 'false' }, 'Preview')
 const sourceBtn = el('button', { type: 'button', ariaPressed: 'true' }, 'Source')
 const markdownMode = el('div', {
   className: 'markdown-mode', hidden: true, role: 'group', ariaLabel: 'Markdown view'
 }, previewBtn, sourceBtn)
 const langPick = el('label', { className: 'pick', title: 'Highlight' }, icon('braces', 15), langSelect)
+const encPick = el('label', { className: 'pick', title: 'Encoding' }, icon('binary', 15), encSelect)
 const status = el('div', { className: 'status' })
 const hex = el('div', { className: 'hex' })
 const convertBtn = el('button', {
@@ -330,8 +370,8 @@ const field = (name: IconName, input: HTMLInputElement, className = ''): HTMLLab
   return f
 }
 const searchBar = el(
-  'div', { className: 'search' }, field('text-cursor-input', lineInput, 'goto-field'),
-  field('search', query), caseBtn, wordBtn, regexBtn, count, prevBtn, nextBtn
+  'div', { className: 'search', hidden: true }, field('text-cursor-input', lineInput, 'goto-field'),
+  field('search', query), el('div', { className: 'search-actions' }, caseBtn, wordBtn, regexBtn, count, prevBtn, nextBtn)
 )
 
 /** Fills a select with options grouped under <optgroup> labels (Unicode, Japanese, Chinese, ...). */
@@ -364,8 +404,9 @@ export const viewerRoot = el(
       'div',
       { className: 'bar' },
       el('span', { className: 'ro', title: 'This viewer never writes to the file' }, icon('lock', 12), 'Read-only'),
-      el('label', { className: 'pick', title: 'Encoding' }, icon('binary', 15), encSelect),
+      encPick,
       markdownMode,
+      binaryMode,
       langPick,
       convertBtn,
       searchBar
@@ -390,6 +431,8 @@ type ViewState = {
   invalid: number
   states: Uint8Array
   matches: Match[]
+  previewMatches: Range[]
+  searchTruncated: boolean
   current: number
   selected: number | null
   byteRanges: Array<[number, number]> | null
@@ -449,6 +492,8 @@ function load(bytes: Uint8Array, fileType: string | undefined, preview: boolean)
     invalid: 0,
     states: new Uint8Array(0),
     matches: [],
+    previewMatches: [],
+    searchTruncated: false,
     current: -1,
     selected: previousSelected,
     byteRanges: null,
@@ -508,16 +553,20 @@ function setPreview(active: boolean): void {
   previewBtn.setAttribute('aria-pressed', String(visible))
   sourceBtn.setAttribute('aria-pressed', String(!visible))
   markdownPane.hidden = !visible
-  view.hidden = ruler.hidden = langPick.hidden = searchBar.hidden = hex.hidden = visible
+  view.hidden = ruler.hidden = langPick.hidden = hex.hidden = visible
+  searchBar.hidden = !state
 }
 
 previewBtn.addEventListener('click', () => {
+  if (!markdownPane.hidden) return
   setPreview(true)
+  runSearch()
   updateNotice()
 })
 sourceBtn.addEventListener('click', () => {
+  if (markdownPane.hidden) return
   setPreview(false)
-  render()
+  runSearch()
 })
 markdownBody.addEventListener('click', (event) => {
   const link = event.target instanceof Element ? event.target.closest('a') : null
@@ -630,46 +679,92 @@ new ResizeObserver(scheduleRender).observe(view)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 
 function runSearch(reveal = true): void {
+  clearTimeout(searchTimer)
+  searchTimer = undefined
   if (!state) return
-  const result = findMatches(state.lines, query.value, searchOptions())
-  state.matches = result.matches
+  const options = searchOptions()
+  const result = markdownPane.hidden
+    ? { mode: 'source' as const, ...findMatches(state.lines, query.value, options) }
+    : { mode: 'preview' as const, ...findMarkdownMatches(markdownBody, query.value, options) }
+  state.matches = result.mode === 'source' ? result.matches : []
+  state.previewMatches = result.mode === 'preview' ? result.matches : []
+  state.searchTruncated = result.truncated
   state.current = -1
+  clearPreviewHighlights()
+  if (state.previewMatches.length > 0 && globalThis.CSS?.highlights) {
+    CSS.highlights.set('markdown-match', new Highlight(...state.previewMatches))
+  }
   if (result.error) {
     count.textContent = 'invalid regex'
     count.title = result.error
   } else {
     count.title = ''
-    if (state.matches.length > 0) {
+    if (state.previewMatches.length > 0) {
+      state.current = 0
+    } else if (state.matches.length > 0) {
       // Start from the first match at or below the top of the view.
       const top = Math.floor(view.scrollTop / LINE_HEIGHT)
       const idx = firstMatchAtOrAfter(state.matches, top)
       state.current = idx < state.matches.length ? idx : 0
     }
-    updateCount(result.truncated)
+    updateCount()
   }
-  if (reveal && state.current >= 0) revealCurrent()
+  if (!markdownPane.hidden || (reveal && state.current >= 0)) revealCurrent(reveal)
   else render()
 }
 
-function updateCount(truncated = false): void {
+function clearPreviewHighlights(): void {
+  globalThis.CSS?.highlights?.delete('markdown-match')
+  globalThis.CSS?.highlights?.delete('markdown-current')
+}
+
+function updateCount(): void {
   if (!state) return
-  const n = state.matches.length
+  const n = state.matches.length + state.previewMatches.length
   if (query.value === '') count.textContent = ''
   else if (n === 0) count.textContent = 'No results'
-  else count.textContent = `${state.current + 1}/${n}${truncated ? '+' : ''}`
+  else count.textContent = `${state.current + 1}/${n}${state.searchTruncated ? '+' : ''}`
 }
 
 function step(delta: number): void {
-  if (!state || state.matches.length === 0) return
-  const n = state.matches.length
+  if (searchTimer !== undefined) {
+    runSearch()
+    return
+  }
+  if (!state) return
+  const n = state.matches.length + state.previewMatches.length
+  if (n === 0) return
   state.current = (state.current + delta + n) % n
-  pulse(state.matches[state.current].line)
+  if (markdownPane.hidden) pulse(state.matches[state.current].line)
   updateCount()
   revealCurrent()
 }
 
-function revealCurrent(): void {
+function revealCurrent(scroll = true): void {
   if (!state || state.current < 0) return
+  if (!markdownPane.hidden) {
+    const range = state.previewMatches[state.current]
+    if (globalThis.CSS?.highlights) {
+      const highlight = new Highlight(range)
+      highlight.priority = 1
+      CSS.highlights.set('markdown-current', highlight)
+    }
+    if (scroll) {
+      const pre = range.startContainer.parentElement?.closest('pre')
+      const bounds = range.getBoundingClientRect()
+      if (pre) {
+        const box = pre.getBoundingClientRect()
+        if (bounds.left < box.left || bounds.right > box.left + pre.clientWidth) {
+          pre.scrollLeft += bounds.left - box.left - pre.clientWidth / 3
+        }
+      }
+      const pane = markdownPane.getBoundingClientRect()
+      if (bounds.top < pane.top || bounds.bottom > pane.top + markdownPane.clientHeight) {
+        markdownPane.scrollTop += bounds.top - pane.top - markdownPane.clientHeight / 3
+      }
+    }
+    return
+  }
   const m = state.matches[state.current]
   const top = m.line * LINE_HEIGHT
   if (top < view.scrollTop || top + LINE_HEIGHT > view.scrollTop + view.clientHeight) {
@@ -686,12 +781,10 @@ query.addEventListener('input', () => {
 query.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault()
-    clearTimeout(searchTimer)
-    if (state && state.matches.length === 0) runSearch()
-    else step(e.shiftKey ? -1 : 1)
+    step(e.shiftKey ? -1 : 1)
   } else if (e.key === 'Escape') {
-    query.blur()
-    view.focus()
+    const visiblePane = markdownPane.hidden ? view : markdownPane
+    visiblePane.focus()
   }
 })
 lineInput.addEventListener('input', () => lineInput.removeAttribute('aria-invalid'))
@@ -700,7 +793,8 @@ lineInput.addEventListener('keydown', (e) => {
     e.preventDefault()
     e.stopPropagation()
     lineInput.removeAttribute('aria-invalid')
-    view.focus()
+    const visiblePane = markdownPane.hidden ? view : markdownPane
+    visiblePane.focus()
   } else if (e.key === 'Enter') {
     e.preventDefault()
     if (!state) return
@@ -726,22 +820,20 @@ document.addEventListener('keydown', (e) => {
     }
     return
   }
+  if (!state) return
   if (mod && e.shiftKey && e.key.toLowerCase() === 'e') {
     e.preventDefault()
     openDialog()
   } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'g') {
     e.preventDefault()
-    if (view.hidden) setPreview(false)
     lineInput.focus()
     lineInput.select()
   } else if (mod && e.key.toLowerCase() === 'f') {
     e.preventDefault()
-    if (view.hidden) setPreview(false)
     query.focus()
     query.select()
   } else if (e.key === 'F3') {
     e.preventDefault()
-    if (view.hidden && state?.matches.length) setPreview(false)
     step(e.shiftKey ? -1 : 1)
   }
 })
@@ -1001,12 +1093,14 @@ const block = (className: string, ...children: Array<Node | string>): HTMLDivEle
 
 function jumpToLine(index: number): void {
   if (!state) return
-  if (view.hidden) setPreview(false)
+  const wasPreview = !markdownPane.hidden
+  if (wasPreview) setPreview(false)
   closeDialog()
   state.selected = index
   pulse(index)
   view.scrollTop = Math.max(0, index * LINE_HEIGHT - view.clientHeight / 3)
-  render()
+  if (wasPreview) runSearch(false)
+  else render()
   updateStatus()
 }
 
@@ -1141,6 +1235,7 @@ let currentName: string | null = null
 
 /** Shows a file's raw bytes. `name` (file name only) is used for the converted copy's name. */
 export function showFile(bytes: Uint8Array, fileType: string | undefined, name?: string, preserveView = false): void {
+  leaveBinary()
   const sameFile = name !== undefined && name === currentName
   currentName = name ?? null
   const preview = !preserveView || !state || !markdownPane.hidden
@@ -1157,7 +1252,9 @@ export function showFile(bytes: Uint8Array, fileType: string | undefined, name?:
 
 /** Replaces the lines with a one-line message (loading, errors). */
 export function showMessage(text: string): void {
+  leaveBinary()
   state = null
+  clearPreviewHighlights()
   markdownBody.replaceChildren()
   setPreview(false)
   inner.style.height = ''
@@ -1167,3 +1264,101 @@ export function showMessage(text: string): void {
   notice.hidden = true
   count.textContent = ''
 }
+
+// ---------------------------------------------------------------------------------------------
+// Binary files: images are drawn, everything else (and any image on request) is a hex dump.
+// ---------------------------------------------------------------------------------------------
+let binaryBytes: Uint8Array | null = null
+let binaryShown = 0
+let preferHex = false
+
+/** Puts the text controls back after a binary file. */
+function leaveBinary(): void {
+  if (binaryPane.hidden && binaryMode.hidden) return
+  binaryBytes = null
+  binaryImg.removeAttribute('src')
+  hexPre.textContent = ''
+  binaryPane.hidden = binaryMode.hidden = true
+  encPick.hidden = convertBtn.hidden = false
+}
+
+function appendHex(): void {
+  if (!binaryBytes) return
+  const end = Math.min(binaryBytes.length, binaryShown + HEX_PAGE_BYTES)
+  const rows = hexDump(binaryBytes, binaryShown, end)
+  hexPre.append(binaryShown > 0 && rows ? `\n${rows}` : rows)
+  binaryShown = end
+  const left = binaryBytes.length - binaryShown
+  hexMore.hidden = left <= 0
+  hexMore.textContent = `Show next ${formatBytes(Math.min(left, HEX_PAGE_BYTES))} (${formatBytes(left)} left)`
+  hexNote.textContent = binaryBytes.length === 0
+    ? 'Empty file.'
+    : `Showing ${formatBytes(binaryShown)} of ${formatBytes(binaryBytes.length)}.`
+}
+
+function setHex(hex: boolean): void {
+  const hasImage = binaryImg.hasAttribute('src')
+  const showHex = hex || !hasImage
+  imageBtn.setAttribute('aria-pressed', String(!showHex))
+  hexBtn.setAttribute('aria-pressed', String(showHex))
+  binaryImage.hidden = showHex
+  hexBox.hidden = !showHex
+  if (showHex && binaryShown === 0) appendHex()
+}
+
+/**
+ * Shows a file that has no text encoding: an image as a picture (with a Hex toggle), anything
+ * else as a hex dump, paged so a large file stays responsive.
+ */
+export function showBinary(bytes: Uint8Array, name: string, preserveView = false): void {
+  const sameFile = preserveView && name === currentName
+  const scroll = binaryPane.scrollTop
+  state = null
+  clearPreviewHighlights()
+  currentName = name
+  markdownBody.replaceChildren()
+  inner.replaceChildren()
+  notice.hidden = true
+  count.textContent = ''
+  view.hidden = ruler.hidden = markdownPane.hidden = markdownMode.hidden = true
+  langPick.hidden = searchBar.hidden = encPick.hidden = convertBtn.hidden = true
+  binaryPane.hidden = false
+  binaryBytes = bytes
+  binaryShown = 0
+  hexPre.textContent = ''
+  binaryImage.classList.remove('actual')
+  const mime = imageMime(bytes)
+  binaryMode.hidden = !mime
+  const items = [mime ? `${imageFormat(mime)} image` : 'Binary file', formatBytes(bytes.length)]
+  const size = el('span')
+  status.replaceChildren(...items.map((t) => el('span', { textContent: t })), size)
+  if (mime) {
+    binaryImg.alt = name
+    binaryImg.onload = () => {
+      size.textContent = `${binaryImg.naturalWidth} × ${binaryImg.naturalHeight} px`
+    }
+    binaryImg.onerror = () => {
+      // Recognized header, but the image itself is damaged or a variant Chromium cannot draw.
+      binaryImg.removeAttribute('src')
+      binaryMode.hidden = true
+      size.textContent = 'Cannot be drawn: showing bytes'
+      setHex(true)
+    }
+    binaryImg.src = dataUrl(bytes, mime)
+  } else {
+    binaryImg.removeAttribute('src')
+  }
+  setHex(preferHex)
+  binaryPane.scrollTop = sameFile ? scroll : 0
+}
+
+imageBtn.addEventListener('click', () => {
+  preferHex = false
+  setHex(false)
+})
+hexBtn.addEventListener('click', () => {
+  preferHex = true
+  setHex(true)
+})
+hexMore.addEventListener('click', appendHex)
+binaryImage.addEventListener('click', () => binaryImage.classList.toggle('actual'))
