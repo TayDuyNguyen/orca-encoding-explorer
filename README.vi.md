@@ -31,7 +31,7 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
 ## Bảo mật của worker (`worker/main.ts`)
 
 - **Trình xem chỉ đọc.** Phần đọc chỉ dùng `readdir`, `stat`, `realpath`, `open('r')` và `read`, không truy cập mạng.
-- **Thao tác file chạy từ menu hoặc phím tắt của cây**, theo luật chặt (`worker/fileops.ts`, có test): thư mục cha phải nằm trong thư mục gốc; mục được trỏ bằng thư mục cha + tên của chính nó (symlink thì đổi tên/xoá chính link, không đụng file đích); không nhân bản trực tiếp symlink, tên phải là một đoạn hợp lệ (không `\ / : * ? " < > |`, không `..`, không tên dành riêng của Windows); **không bao giờ ghi đè** (tạo, đổi tên, nhân bản đều từ chối khi đích đã tồn tại); **xoá = chuyển vào Thùng rác** sau khi xác nhận, khôi phục được, không có xoá vĩnh viễn. Hiện chỉ hỗ trợ xoá trên Windows.
+- **Thao tác file chạy từ menu hoặc phím tắt của cây**, theo luật chặt (`worker/files/file-ops.ts`, có test): thư mục cha phải nằm trong thư mục gốc; mục được trỏ bằng thư mục cha + tên của chính nó (symlink thì đổi tên/xoá chính link, không đụng file đích); không nhân bản trực tiếp symlink, tên phải là một đoạn hợp lệ (không `\ / : * ? " < > |`, không `..`, không tên dành riêng của Windows); **không bao giờ ghi đè** (tạo, đổi tên, nhân bản đều từ chối khi đích đã tồn tại); **xoá = chuyển vào Thùng rác** sau khi xác nhận, khôi phục được, không có xoá vĩnh viễn. Hiện chỉ hỗ trợ xoá trên Windows.
 - **Chỉ 2 loại gốc.** Workspace local đang focus trong Orca (kiểm tra lại mỗi lần gọi, SSH bị từ chối), hoặc thư mục local do chính bạn gõ đường dẫn. Đường dẫn phải tuyệt đối. Sau đó panel chỉ gửi id, không gửi đường dẫn.
 - **Từ chối:**
   - đường dẫn tuyệt đối, đường dẫn có `..`;
@@ -42,7 +42,7 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
 - **Trạng thái Git (chỉ đọc).** Nếu thư mục nằm trong một repo git, worker chạy `git --no-optional-locks status --porcelain=v1 -z --ignored=matching -- .` (không qua shell, không đụng `.git/index`) mỗi 10 giây khi panel đang hiện. File thay đổi được tô màu như VS Code (M sửa, A thêm, R đổi tên, D xoá, U chưa track, C xung đột), thư mục chứa thay đổi có chấm màu, file bị ignore bị làm mờ, đầu cây hiện tên nhánh và số thay đổi. Không có git hoặc không phải repo thì cây giữ nguyên, không tô màu.
 - **Ô lọc (tìm kiếm)** dùng chỉ mục bỏ qua `.git`, `node_modules`, `vendor`, `bower_components`, `__pycache__`, dừng ở 200.000 file.
 
-## Cách nhận diện encoding (`editor/encoding.ts`)
+## Cách nhận diện encoding (`viewer/encoding/encoding.ts`)
 
 1. **BOM** (`EF BB BF`, `FF FE`, `FE FF`): độ tin cậy *certain*.
 2. **UTF-16 không có BOM**: ≥ 30% byte ở vị trí lẻ (hoặc chẵn) bằng `00`.
@@ -75,7 +75,7 @@ Thanh trạng thái hiển thị:
 - encoding đang dùng để hiển thị;
 - số dòng, kiểu xuống dòng (CRLF / LF / CR / Mixed) và dung lượng.
 
-## Chuyển đổi toàn file (`editor/convert.ts`)
+## Chuyển đổi toàn file (`viewer/encoding/convert.ts`)
 
 Mở bằng nút **Convert…** trên thanh công cụ, hoặc `Ctrl/Cmd+Shift+E`.
 

@@ -1,6 +1,6 @@
 /**
  * Worker for the Encoding Explorer panel: lists the files of a local folder and reads their
- * raw bytes. The viewer reads files and the tree delegates file operations to fileops.ts.
+ * raw bytes. The viewer reads files and the tree delegates file operations to files/file-ops.ts.
  * The worker does not open network connections.
  *
  * Two kinds of root are served: the workspace focused in Orca (checked on every call), and a local
@@ -11,13 +11,15 @@
  */
 import { spawn } from 'node:child_process'
 import { watch, type FSWatcher } from 'node:fs'
-import { open, readdir, realpath, stat, type Stats } from 'node:fs/promises'
+import { open, readdir, readFile, realpath, stat, type Stats } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentTarget, CurrentRoot, OpenedRoot } from '../shared/protocol'
-import { MATERIAL_SVGS } from './material-svgs'
-import { parsePorcelain, type GitStatus } from '../shared/git'
-import { fileOp } from './fileops'
+import { MATERIAL_SVGS } from './icons/material-svgs'
+import { parsePorcelain, type GitStatus } from '../shared/git-status'
+import { fileOp } from './files/file-ops'
+import { listBranches, mrCommits, mrDiff, mrSummary, type RunGit } from './git/merge-request'
+import { findDefinitions, isIdentifier } from './navigation/definitions'
 
 /** Folders the search scan does not enter (huge, rarely searched); the tree still shows them. */
 const SKIP_DIRS = new Set(['node_modules', 'vendor', 'bower_components', '__pycache__', '.git'])
@@ -32,6 +34,7 @@ const MAX_FILE = 64 * 1024 * 1024
 
 type Root = { id: string; name: string; path: string }
 
+/** A user-facing error with a code the panel can act on. */
 const refuse = (code: string, message: string): Error => Object.assign(new Error(message), { code })
 
 /** Lists every file for the search, breadth first, skipping only `.git` and dependency folders. */
@@ -150,6 +153,7 @@ export async function safeFile(rootPath: string, relPath: string): Promise<strin
   return fileReal
 }
 
+/** Identifies a file version (inode, size and times), so the viewer can notice that it changed. */
 const fileRevision = (info: Stats): string => `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`
 
 /** Reads one chunk of raw bytes from the same file handle used to obtain its revision. */
@@ -175,12 +179,14 @@ let folderWatcher: FSWatcher | null = null
 let treeRevision = 0
 const watcherSession = Date.now()
 
+/** Stops watching the current folder and forgets it. */
 function stopWatching(): void {
   folderWatcher?.close()
   folderWatcher = null
   watchedRoot = null
 }
 
+/** A token that changes when something in the folder changes. Folders that cannot be watched get a token that also changes every 10 seconds, so they are refreshed by polling. */
 function watchRevision(root: string): string {
   if (root !== watchedRoot) {
     stopWatching()
@@ -206,14 +212,11 @@ function watchRevision(root: string): string {
     : `${watcherSession}:${treeRevision}:poll:${Math.floor(Date.now() / 10_000)}`
 }
 
+/** Called when the plugin is turned off; releases the folder watcher. */
 export function deactivate(): void {
   stopWatching()
 }
 
-/**
- * Turns what the user typed or pasted into a path: trims it, drops surrounding quotes (Windows
- * "Copy as path") and accepts file:// links. Returns null when nothing usable is left.
- */
 /** At most this many icons per request (a tree view needs a few dozen). */
 const MAX_ICONS = 300
 
@@ -227,6 +230,10 @@ export function iconSvgs(names: unknown): { svgs: Record<string, string> } {
   return { svgs }
 }
 
+/**
+ * Turns what the user typed or pasted into a path: trims it, drops surrounding quotes (Windows
+ * "Copy as path") and accepts file:// links. Returns null when nothing usable is left.
+ */
 export function normalizeInput(input: unknown): string | null {
   if (typeof input !== 'string') return null
   let p = input.trim().replace(/^(["'])(.*)\1$/, '$2').trim()
@@ -335,6 +342,7 @@ export function clipboardCommand(platform: string): { command: string; args: str
   return { command: 'xclip', args: ['-selection', 'clipboard'] }
 }
 
+/** Writes text to the system clipboard through the platform's copy command. */
 function copyToClipboard(text: string): Promise<void> {
   const { command, args } = clipboardCommand(process.platform)
   return new Promise((done, fail) => {
@@ -447,6 +455,10 @@ async function gitStatus(rootPath: string): Promise<GitStatus> {
   }
 }
 
+/** Read-only git in a folder (no index refresh); a failing command just prints nothing. */
+const gitIn = (rootPath: string): RunGit => (args) =>
+  runCapture('git', ['--no-optional-locks', '-C', rootPath, ...args], GIT_TIMEOUT_MS)
+
 /** Shows the native folder dialog; null when the user cancels. */
 async function pickFolder(start: unknown): Promise<string | null> {
   const dialog = folderDialogCommand(process.platform)
@@ -479,7 +491,9 @@ async function currentRoot(orca: OrcaWorkerApi): Promise<CurrentRoot> {
 export const MAX_PROMPT = 16000
 
 type AgentState = AgentTarget['state']
+/** 1 while the agent is working, else 0; used to sort idle targets first. */
 const busy = (state: AgentState): number => (state === 'working' ? 1 : 0)
+/** Path in a comparable form: forward slashes, no trailing slash, lower case. */
 const normPath = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 
 /**
@@ -608,6 +622,7 @@ async function runOrcaCli(args: string[], timeoutMs = 30000): Promise<unknown> {
   throw refuse('unavailable', `Orca's command line could not be run${lastError ? `: ${lastError.message}` : ''}.`)
 }
 
+/** Built-in Orca chats with the folder each one runs in, from `orca agent list`. */
 async function listChats(orca: OrcaWorkerApi): Promise<Array<AgentTarget & { path: string }>> {
   const focused = await currentRoot(orca)
   const json = await runOrcaCli(['agent', 'list', '--json'])
@@ -679,6 +694,7 @@ async function focusedRoot(orca: OrcaWorkerApi, rootId: string, opened: Map<stri
   return root
 }
 
+/** Opens a file in an Orca editor tab, preferring the workspace that contains it, and falls back to the plugin host for older Orca versions. */
 async function editFile(
   orca: OrcaWorkerApi, root: Root, path: string, runCli: typeof runOrcaCli
 ): Promise<{ opened: true }> {
@@ -766,6 +782,33 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
     fileOp((await focusedRoot(orca, rootId, opened)).path, op, path, op === 'move' ? destination : name)
   )
   orca.panels.handle('lev.git', async ({ rootId }) => gitStatus((await focusedRoot(orca, rootId, opened)).path))
+  orca.panels.handle('lev.define', async ({ rootId, name, path }) => {
+    if (!isIdentifier(name)) throw refuse('invalid_params', 'Ctrl+click a function, class or constant name.')
+    const root = await focusedRoot(orca, rootId, opened)
+    return findDefinitions(
+      {
+        git: gitIn(root.path),
+        files: async () => (await listFiles(root.path)).files.map((f) => f.path),
+        read: async (p) => {
+          try {
+            return await readFile(await safeFile(root.path, p), 'utf8')
+          } catch {
+            return null
+          }
+        }
+      },
+      name,
+      typeof path === 'string' ? path : null
+    )
+  })
+  orca.panels.handle('lev.mrBranches', async ({ rootId }) => listBranches(gitIn((await focusedRoot(orca, rootId, opened)).path)))
+  orca.panels.handle('lev.mr', async ({ rootId, target, includeLocal, range }) =>
+    mrSummary(gitIn((await focusedRoot(orca, rootId, opened)).path), target, includeLocal === true, range)
+  )
+  orca.panels.handle('lev.mrCommits', async ({ rootId, target }) => mrCommits(gitIn((await focusedRoot(orca, rootId, opened)).path), target))
+  orca.panels.handle('lev.mrDiff', async ({ rootId, target, includeLocal, path, oldPath, status, full, range }) =>
+    mrDiff(gitIn((await focusedRoot(orca, rootId, opened)).path), target, includeLocal === true, path, oldPath, status, full === true, range)
+  )
   orca.panels.handle('lev.dir', async ({ rootId, path }) => {
     const root = await focusedRoot(orca, rootId, opened)
     return listDir(root.path, path)

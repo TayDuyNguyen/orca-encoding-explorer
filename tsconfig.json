@@ -1,7 +1,7 @@
 {
   "extends": "./.orca/types/tsconfig.json",
   "include": [
-    "editor",
+    "viewer",
     "panel",
     "worker",
     "shared"

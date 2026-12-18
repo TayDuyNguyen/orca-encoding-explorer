@@ -1,4 +1,8 @@
-import type { GitStatus } from './git'
+import type { GitStatus } from './git-status'
+import type { MrBranches, MrCommit, MrDiff, MrRange, MrSummary } from './merge-request'
+
+/** One place a name is declared, for Ctrl+click "go to definition". */
+export type DefinitionHit = { path: string; line: number; text: string }
 // The panel <-> worker contract, declared once: panel/main.ts and worker/main.ts both read it.
 export {}
 
@@ -98,6 +102,31 @@ declare module 'orca' {
     'lev.edit': {
       input: { rootId: string; path: string }
       output: { opened: true }
+    }
+    /** Where a function, class or constant is declared (text search in files of the same language). */
+    'lev.define': {
+      input: { rootId: string; name: string; path: string | null }
+      output: { definitions: DefinitionHit[]; truncated: boolean }
+    }
+    /** Branches to compare with, for the merge request preview. */
+    'lev.mrBranches': {
+      input: { rootId: string }
+      output: MrBranches
+    }
+    /** Files the checked-out branch changes against `target`, like a merge request's Changes tab. */
+    'lev.mr': {
+      input: { rootId: string; target: string; includeLocal: boolean; range?: MrRange | null }
+      output: MrSummary
+    }
+    /** The commits of the branch that the target does not have, newest first. */
+    'lev.mrCommits': {
+      input: { rootId: string; target: string }
+      output: { commits: MrCommit[]; truncated: boolean }
+    }
+    /** The unified diff of one file of that preview. */
+    'lev.mrDiff': {
+      input: { rootId: string; target: string; includeLocal: boolean; path: string; oldPath: string | null; status: string; full?: boolean; range?: MrRange | null }
+      output: MrDiff
     }
     /** One chunk of a file's raw bytes, base64 encoded. */
     'lev.read': {

@@ -3,7 +3,7 @@
 ## Marked
 
 The Markdown preview bundles [Marked](https://github.com/markedjs/marked) 18.4.1.
-See [the upstream license notice](editor/vendor/marked.LICENSE.txt) for its terms.
+See [the upstream license notice](viewer/markdown/vendor/marked.LICENSE.txt) for its terms.
 
 ## Lucide icons
 

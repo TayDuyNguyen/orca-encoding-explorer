@@ -39,6 +39,8 @@ Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any t
 | Delete selected items | Select files or folders with Ctrl/Cmd+click or Shift+click. Press `Del` or right-click a selected item and choose **Delete selected items…**, then confirm the move to the Recycle Bin. |
 | Move a file or folder | Drag it onto a folder row or the root header in the tree. You can also right-click it and choose **Move to Folder…**. The destination stays within the open folder and must be on the same volume. |
 | Reference a path in chat | Drag a file or folder toward the Orca chat composer to share its full path as text where the client accepts text drops. **Copy path** from the right-click menu also works with paste. |
+| Go to definition | **Ctrl/Cmd+click** a function, method, class or constant name in the viewer. One declaration: the viewer jumps to it (opening the file if needed). Several: a list shows file, line and the declaring line (↑/↓, Enter or click). **Alt+←** goes back through the jumps, and to the file list when none are left. It is a text search over files of the same language family (PHP, JS/TS, Python, Java/Kotlin, C#, VB, Go, Rust, C/C++, Ruby…), using `git grep` inside a repository, so it needs no language server; names declared in dynamic ways can be missed. |
+| Preview a merge request | In a git folder, click the **merge request icon** at the right of the tree header. Pick the **target branch** (the usual one, like `origin/main`, is preselected) and the panel lists every file your checked-out branch changes against it, with `+/−` counts, like the **Changes** tab of a GitLab merge request. Click a file to open its diff (old and new line numbers, added lines green, removed red); the first files open by themselves when there are only a few. **Include local uncommitted changes** shows what you have not committed yet (tagged `local`, new untracked files included); turn it off to see only what is committed. The summary also shows the commits ahead of the target and how many are not pushed. The filter narrows the list. **Right-click a file** in the list for **Ask AI…** (the path goes to the agent, like in the tree), **Open file** and **Copy path**. **Right-click in a diff** (on a selection, or on the line under the pointer) for **Ask AI…**: the agent gets the changed lines with their `+`/`-`, the file path and the branch they are compared with. |
 | Convert the whole file | **Convert…** or `Ctrl/Cmd+Shift+E` → pick target encoding and line endings → **Save as new file…** |
 
 ## Encodings
@@ -104,7 +106,7 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
   and there are no network calls. Converted copies are written only through Orca's Save dialog, to a
   new file you pick.
 - **File operations start from the tree's menu or keyboard shortcuts** and follow
-  strict rules (`worker/fileops.ts`, tested): the parent folder must resolve inside the root, an entry
+  strict rules (`worker/files/file-ops.ts`, tested): the parent folder must resolve inside the root, an entry
   is addressed as that folder + its own name (a link is renamed or deleted itself, never its target),
   direct duplication of links is refused, names are one safe segment (no `\ / : * ? " < > |`, no `..`, no Windows reserved names), **nothing
   is overwritten** (create, rename and duplicate refuse an existing target), and **delete moves to the
@@ -114,6 +116,7 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 - **Everything is shown, like Orca's explorer:** hidden files and folders (`.env`, `.git`, `.claude`, ...) and dependency folders (`node_modules`, `vendor`) are in the tree and can be read. The tree loads each folder when you open it, so there is no file limit.
 - **Refused:** absolute paths, `..`, anything that resolves outside the workspace through a symlink, files over 64 MiB.
 - **Git status, read-only.** When the root is inside a git work tree, the worker runs `git --no-optional-locks status --porcelain=v1 -z --ignored=matching -- .` (no shell, so it never touches `.git/index`) every 10 s while the panel is visible. Changed files are colored like VS Code (M modified, A added, R renamed, D deleted, U untracked, C conflict), folders holding changes get a colored dot, ignored paths are dimmed, and the tree header shows the branch and the number of changes. No git, or not a repository: the tree is simply uncolored.
+- **Merge request preview, read-only.** It runs `git diff`, `merge-base`, `rev-list`, `for-each-ref` and `ls-files` only (no shell, `--no-optional-locks`). The target must be a branch git itself listed, and a file path is passed literally and refused if absolute or containing `..`. Diffs over 2 MB or 4,000 lines per file are cut.
 - **Binary files** (images, executables, archives, Office files, ...) are listed dimmed with a `binary` tag. Opening one (or any file with NUL bytes outside UTF-16) shows it as a picture when it is an image, otherwise as a hex dump. Images are drawn from a `data:` URL built in the panel; nothing is uploaded. Binary files have no text encoding, so they cannot be searched or converted.
 - Source text and raw HTML in Markdown are escaped before display (covered by tests).
 
@@ -125,6 +128,35 @@ The encoders are built by inverting the browser's own decoders (for CP932 the IB
 - Lines are virtualized, so a mouse selection copies only the lines on screen.
 - Orca 1.4.304 passes raw bytes to custom editors only for files it treats as binary, which is why this
   is a panel and not an editor that opens from the Explorer.
+
+## Project layout
+
+```
+orca-plugin.json         manifest: worker/main.ts (worker) and panel/main.ts (panel)
+worker/                  runs in Orca's worker process
+  main.ts                  entry: registers every request the panel can make
+  files/file-ops.ts        create, rename, move, duplicate, delete (strict rules)
+  git/merge-request.ts     merge request preview: branches, changed files, diffs (read-only git)
+  navigation/definitions.ts  go to definition: where a name is declared
+  icons/material-svgs.ts   generated by scripts/material-gen.mjs
+panel/                   the sidebar panel (HTML frame)
+  main.ts                  entry: file list, search, history, opens the viewer
+  explorer/                tree, tree menu, names, file icons, recent files, path suggestions
+  ask/                     Ask AI dialog, prompt builder and prompt library
+  merge-request/view.ts    merge request preview screen
+  definition/picker.ts     list shown when a name has several declarations
+viewer/                  the read-only file viewer (decoding, highlighting, search)
+  file-viewer.ts           the viewer itself
+  encoding/                encoding detection and conversion
+  highlight/               tokenizer and the 60+ language definitions
+  markdown/                Markdown preview, with the vendored marked
+  binary.ts, search.ts     hex/image view and in-file search
+shared/                  used by both sides: protocol.ts (panel <-> worker contract), git-status.ts,
+                         merge-request.ts (types and diff parser), icons.ts, material.ts
+scripts/                 maintenance scripts
+```
+
+Each `*.test.ts` sits next to the file it tests.
 
 ## Develop
 

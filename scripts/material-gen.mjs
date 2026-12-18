@@ -1,7 +1,7 @@
 // Builds shared/material.ts from the npm package material-icon-theme (MIT): its manifest
 // dist/material-icons.json (VS Code icon theme) and icons/*.svg.
 // Usage: npm pack material-icon-theme && tar xzf material-icon-theme-*.tgz
-//        node scripts/material-gen.mjs package shared/material.ts worker/material-svgs.ts
+//        node scripts/material-gen.mjs package shared/material.ts worker/icons/material-svgs.ts
 // The SVGs go to the worker: an html panel has a size limit, so the panel asks for the icons it shows.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

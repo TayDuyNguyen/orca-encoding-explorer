@@ -5,20 +5,23 @@
  * searches, folders and files is kept for the whole plugin.
  */
 import '../shared/protocol'
-import { onAsk, setClipboardWriter, showBinary, showFile, showMessage, viewerRoot } from '../editor/viewer'
-import { imageMime } from '../editor/binary'
-import { detectBom, detectEncoding } from '../editor/encoding'
-import { RecentStore } from './recent'
+import { goToLine, onAsk, onDefine, setClipboardWriter, showBinary, showFile, showMessage, viewerRoot } from '../viewer/file-viewer'
+import { imageMime } from '../viewer/binary'
+import { detectBom, detectEncoding } from '../viewer/encoding/encoding'
+import { RecentStore } from './explorer/recent'
 import { icon, type IconName } from '../shared/icons'
-import { fileImg, folderImg, isBinaryName, setIconLoader } from './filekinds'
-import { GIT_LABEL, GitDecor, type GitCode } from '../shared/git'
-import { copyText, openAsk, openAskPaths } from './ask'
-import type { PathReference } from './prompt'
-import { openPromptLibrary } from './prompt-library-view'
-import { attachSuggest, type Suggestion } from './suggest'
-import { ancestors, buildTree, visibleRows, type Folder, type Row } from './tree'
-import { nameProblem, stemRange } from './names'
-import { openSmallDialog, showTreeMenu, type MenuItem } from './treemenu'
+import { fileImg, folderImg, isBinaryName, setIconLoader } from './explorer/file-kinds'
+import { GIT_LABEL, GitDecor, type GitCode } from '../shared/git-status'
+import { copyText, openAsk, openAskPaths } from './ask/ask-dialog'
+import type { PathReference } from './ask/prompt'
+import { openPromptLibrary } from './ask/prompt-library-view'
+import { attachSuggest, type Suggestion } from './explorer/suggest'
+import { ancestors, buildTree, visibleRows, type Folder, type Row } from './explorer/tree'
+import { nameProblem, stemRange } from './explorer/names'
+import { openSmallDialog, showTreeMenu, type MenuItem } from './explorer/tree-menu'
+import { createMrView } from './merge-request/view'
+import { closeDefinitions, showDefinitions } from './definition/picker'
+import type { DefinitionHit } from '../shared/protocol'
 
 
 const style = document.createElement('style')
@@ -225,7 +228,7 @@ const list = h('div', { className: 'list' })
 const selectionCount = h('span', { className: 'selection-count', hidden: true, role: 'status' })
 const selectedPaths = new Map<string, PathReference['kind']>()
 let selectionAnchor: string | null = null
-const backBtn = h('button', { type: 'button', className: 'ghost-btn', title: 'Back to the file list (Alt+←)' }, icon('arrow-left', 15), 'Files')
+const backBtn = h('button', { type: 'button', className: 'ghost-btn', title: 'Back to the file list (Alt+← also undoes Ctrl+click jumps)' }, icon('arrow-left', 15), 'Files')
 const pathLabel = h('span', { className: 'path' })
 const pathIcon = h('span', { className: 'kind' })
 const editBtn = iconButton('pencil', 'Edit in Orca')
@@ -309,7 +312,30 @@ const viewerView = h(
   h('div', { className: 'viewer-head' }, backBtn, h('div', { className: 'crumb' }, pathIcon, pathLabel), editBtn, reloadBtn),
   h('div', { className: 'viewer-body' }, viewerRoot)
 )
-document.body.append(h('div', { className: 'pane' }, filesView, viewerView))
+const mrView = createMrView({
+  rootId: () => rootId,
+  onBack: () => closeMr(),
+  absPath: (rel) => absPath(rel),
+  openFile: (rel) => {
+    closeMr()
+    void openFile(rel)
+  },
+  copy: (text, what) => void copyLabelled(text, what)
+})
+const mrBtn = iconButton('git-pull-request', 'Merge request preview: compare this branch with another and read the changes', 'small')
+mrBtn.addEventListener('click', () => {
+  if (!rootId) return
+  filesView.hidden = true
+  mrView.open()
+})
+/** Leave the merge-request view and go back to the file list, refreshing git state. */
+function closeMr(): void {
+  mrView.close()
+  filesView.hidden = false
+  void loadGit()
+  renderList()
+}
+document.body.append(h('div', { className: 'pane' }, filesView, viewerView, mrView.element))
 
 let files: Array<{ path: string; size: number }> = []
 let truncated = false
@@ -334,18 +360,22 @@ const recent = new RecentStore(
     : null
 )
 
+/** Human-readable file size (B, KB or MB). */
 const formatSize = (n: number): string =>
   n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`
 
+/** Message text of any thrown value, including plain objects with a `message` field. */
 const errorText = (err: unknown): string =>
   err instanceof Error ? err.message : typeof err === 'object' && err && 'message' in err ? String(err.message) : String(err)
 
+/** Replace the list with a single status line; a trailing ellipsis character shows the clock icon. */
 function message(text: string): void {
   recentFilesSection.hidden = true
   const busy = /…$/.test(text)
   list.replaceChildren(h('div', { className: 'msg' }, icon(busy ? 'clock' : 'info', 14), text))
 }
 
+/** Redraw the file list, or defer it until the current entry drag ends. */
 function renderList(): void {
   if (draggedEntry) {
     redrawAfterDrag = true
@@ -396,7 +426,7 @@ function renderList(): void {
       h('span', { textContent: terms.length ? 'Matches' : lastSegment(rootPath) || 'Files' }),
       gitInfo(),
       selectionCount,
-      terms.length === 0 ? h('span', { className: 'end' }, collapse) : ''
+      terms.length === 0 ? h('span', { className: 'end' }, git ? mrBtn : '', collapse) : ''
     )
   )
   for (const row of rows) items.push(treeRow(row))
@@ -434,6 +464,7 @@ let gitBusy = false
 /** Re-read the status this often while the panel is visible (git status is cheap). */
 const GIT_POLL_MS = 10_000
 
+/** Fetch git status for the open folder; ignores the reply if the folder changed meanwhile. */
 async function loadGit(): Promise<void> {
   if (!rootId || gitBusy) return
   const id = rootId
@@ -456,6 +487,7 @@ async function loadGit(): Promise<void> {
 }
 let gitKey = ''
 
+/** The branch and change-count badge, or '' while filtering or outside a repo. */
 function gitInfo(): HTMLElement | string {
   if (!git || filter.value.trim()) return ''
   const n = git.changes
@@ -483,14 +515,17 @@ type DirListing = { entries: Array<{ name: string; kind: 'dir' | 'file'; size: n
 /** Folders already read for the tree, by relative path (`''` = root), for the current root. */
 let dirs = new Map<string, DirListing | 'loading' | { error: string }>()
 
+/** Root folder of the cached file tree. */
 function currentTree(): Folder {
   return scannedTree().root
 }
 
+/** Build the folder tree and per-folder file counts, cached until the file list changes. */
 function scannedTree(): { root: Folder; counts: Map<string, number> } {
   if (!tree || tree.files !== files) {
     const root = buildTree(files)
     const counts = new Map<string, number>()
+    /** Record the file count of every folder, recursively. */
     const walk = (f: Folder): void => {
       counts.set(f.path, f.count)
       for (const d of f.dirs) walk(d)
@@ -501,6 +536,7 @@ function scannedTree(): { root: Folder; counts: Map<string, number> } {
   return tree
 }
 
+/** The set of expanded folders for the current root (kept per root, case-insensitive). */
 function openDirs(): Set<string> {
   const key = rootPath.toLowerCase()
   let set = openByRoot.get(key)
@@ -544,10 +580,12 @@ function lazyRows(): { rows: Row[]; more: number } | null {
   const counts = scanning ? null : scannedTree().counts
   const rows: Row[] = []
   let more = 0
+  /** Add a row, counting rows over MAX_ROWS as 'more' instead. */
   const push = (row: Row): void => {
     if (rows.length < MAX_ROWS) rows.push(row)
     else more++
   }
+  /** Append rows for a listing, folders first, recursing into open folders. */
   const walk = (path: string, listing: DirListing, depth: number): void => {
     const sorted = [...listing.entries].sort(
       (a, b) => (a.kind === b.kind ? byName.compare(a.name, b.name) : a.kind === 'dir' ? -1 : 1)
@@ -598,24 +636,28 @@ function guides(depth: number): HTMLElement {
   return g
 }
 
+/** Sync a row's selected class and aria-pressed with the selection. */
 function markSelection(row: HTMLElement): void {
   const selected = selectedPaths.has(row.dataset.path ?? '')
   row.classList.toggle('trow-selected', selected)
   row.setAttribute('aria-pressed', String(selected))
 }
 
+/** Refresh the selection counter and the look of every row. */
 function updateSelection(): void {
   selectionCount.hidden = selectedPaths.size === 0
   selectionCount.textContent = selectedPaths.size ? selectedPaths.size + ' selected' : ''
   list.querySelectorAll<HTMLElement>('button.trow').forEach(markSelection)
 }
 
+/** Add or remove a row's path in the selection, remembering whether it is a file or folder. */
 function setPathSelected(row: HTMLElement, selected: boolean): void {
   const path = row.dataset.path ?? ''
   if (selected) selectedPaths.set(path, row.dataset.kind === 'dir' ? 'folder' : 'file')
   else selectedPaths.delete(path)
 }
 
+/** Select a row: plain, extended as a range from the anchor, or toggled additively. */
 function selectRow(row: HTMLElement, extend: boolean, additive: boolean, from = row): void {
   const path = row.dataset.path ?? ''
   if (extend) {
@@ -633,6 +675,7 @@ function selectRow(row: HTMLElement, extend: boolean, additive: boolean, from = 
   updateSelection()
 }
 
+/** Empty the selection and the range anchor. */
 function clearSelection(): void {
   selectedPaths.clear()
   selectionAnchor = null
@@ -708,6 +751,7 @@ function treeRow(row: Row): HTMLElement {
 
 const ENTRY_DRAG_TYPE = 'application/x-encoding-explorer-entry'
 
+/** Highlight the folder currently under the drag, clearing the previous one. */
 function markDropTarget(target: HTMLElement | null): void {
   if (dropTarget === target) return
   dropTarget?.classList.remove('drop-target')
@@ -715,6 +759,7 @@ function markDropTarget(target: HTMLElement | null): void {
   dropTarget?.classList.add('drop-target')
 }
 
+/** Reset drag state and run any list redraw that was postponed during the drag. */
 function finishEntryDrag(): void {
   draggedEntry = null
   markDropTarget(null)
@@ -724,6 +769,7 @@ function finishEntryDrag(): void {
   }
 }
 
+/** The folder row under a drag event that may accept the dragged entry, or null (wrong root, filtering, same parent, or into itself). */
 function dropFolder(e: DragEvent): { element: HTMLElement; path: string } | null {
   if (!draggedEntry || draggedEntry.root !== rootId || !e.dataTransfer?.types.includes(ENTRY_DRAG_TYPE)) return null
   const element = e.target instanceof Element ? e.target.closest<HTMLElement>('.trow.dir, .tree-head') : null
@@ -759,6 +805,7 @@ list.addEventListener('drop', (e) => {
   }
 })
 
+/** Expand or collapse a folder in the tree. */
 function toggleDir(path: string, open: boolean): void {
   if (filter.value.trim()) return // a filter shows every matching folder open
   const set = openDirs()
@@ -820,9 +867,13 @@ let justMade: string | null = null
 const IS_MAC = /mac/i.test(navigator.platform)
 const REVEAL_LABEL = IS_MAC ? 'Reveal in Finder' : /win/i.test(navigator.platform) ? 'Reveal in File Explorer' : 'Open containing folder'
 
+/** Parent folder of a root-relative path ('' for the root). */
 const parentOf = (rel: string): string => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '')
+/** Last segment of a root-relative path. */
 const nameOfPath = (rel: string): string => rel.slice(rel.lastIndexOf('/') + 1)
+/** True if `path` is `rel` itself or inside it. */
 const under = (path: string, rel: string): boolean => path === rel || path.startsWith(`${rel}/`)
+/** New path of `path` after `from` was moved or renamed to `to`. */
 const moved = (path: string, from: string, to: string): string => (path === from ? to : `${to}${path.slice(from.length)}`)
 
 /** The absolute path of a root-relative path, with the root's own separator. */
@@ -841,6 +892,7 @@ function takenIn(dir: string): Set<string> {
 const toast = h('div', { className: 'lev-toast', hidden: true, role: 'status' })
 document.body.append(toast)
 let toastTimer: ReturnType<typeof setTimeout> | undefined
+/** Show a short toast; errors stay visible longer. */
 function notify(text: string, error = false): void {
   toast.replaceChildren(icon(error ? 'triangle-alert' : 'check', 13), text)
   toast.classList.toggle('error', error)
@@ -849,6 +901,7 @@ function notify(text: string, error = false): void {
   toastTimer = setTimeout(() => (toast.hidden = true), error ? 4000 : 1800)
 }
 
+/** Copy text to the clipboard and report the result in a toast. */
 async function copyLabelled(text: string, what: string): Promise<void> {
   try {
     await copyText(text)
@@ -858,6 +911,7 @@ async function copyLabelled(text: string, what: string): Promise<void> {
   }
 }
 
+/** Run a file operation in the host for the open folder; returns the resulting path, if any. */
 async function runFs(op: FsOp, path: string, name?: string): Promise<string | null> {
   if (!rootId) throw new Error('No folder is open.')
   const { path: result } = await orca.plugin.request('lev.fs', { rootId, op, path, name })
@@ -916,12 +970,14 @@ function afterChange(op: FsOp, from: string, to: string | null, refresh = true):
 }
 let revealMade = false
 
+/** Reload the parent folders of changed paths, then update git state and the list. */
 function refreshAfterChange(paths: string[]): void {
   for (const dir of new Set(paths.map(parentOf))) reloadDir(dir)
   void loadGit()
   renderList()
 }
 
+/** Ask for a name and create a new file or folder inside `dir`. */
 function createIn(dir: string, kind: 'newFile' | 'newFolder'): void {
   const taken = takenIn(dir)
   const what = kind === 'newFile' ? 'file' : 'folder'
@@ -944,6 +1000,7 @@ function createIn(dir: string, kind: 'newFile' | 'newFolder'): void {
   })
 }
 
+/** Ask for a new name and rename a file or folder. */
 function renameEntry(path: string, isDir: boolean): void {
   const name = nameOfPath(path)
   const taken = takenIn(parentOf(path))
@@ -967,6 +1024,7 @@ function renameEntry(path: string, isDir: boolean): void {
   })
 }
 
+/** Move an entry into a folder; returns an error message, or null on success. Fails if the open folder changed. */
 async function moveEntry(id: string, path: string, destination: string): Promise<string | null> {
   if (id !== rootId) return 'The open folder changed.'
   try {
@@ -982,6 +1040,7 @@ async function moveEntry(id: string, path: string, destination: string): Promise
   }
 }
 
+/** Ask for a destination folder and move the entry there. */
 function promptMoveEntry(path: string, isDir: boolean): void {
   if (!rootId) return
   const id = rootId
@@ -1000,10 +1059,12 @@ function promptMoveEntry(path: string, isDir: boolean): void {
   })
 }
 
+/** Delete one entry after confirmation. */
 function deleteEntry(path: string, isDir: boolean): void {
   deleteEntries(new Map([[path, isDir ? 'folder' : 'file']]))
 }
 
+/** Delete the selection after confirmation, skipping entries already covered by a selected folder. */
 function deleteEntries(selection: ReadonlyMap<string, PathReference['kind']>): void {
   if (!rootId || !selection.size) return
   const id = rootId
@@ -1058,6 +1119,7 @@ function deleteEntries(selection: ReadonlyMap<string, PathReference['kind']>): v
   })
 }
 
+/** Duplicate a file or folder and report the new name. */
 async function duplicateEntry(path: string): Promise<void> {
   try {
     const made = await runFs('duplicate', path)
@@ -1068,6 +1130,7 @@ async function duplicateEntry(path: string): Promise<void> {
   }
 }
 
+/** Show the entry in the system file manager. */
 async function reveal(path: string): Promise<void> {
   try {
     await runFs('reveal', path)
@@ -1076,6 +1139,7 @@ async function reveal(path: string): Promise<void> {
   }
 }
 
+/** Menu items to copy an entry's name or paths, or reveal it in the file manager. */
 function copyItems(path: string): MenuItem[] {
   return [
     { label: 'Copy name', icon: 'text-select', run: () => void copyLabelled(path ? nameOfPath(path) : lastSegment(rootPath), 'name') },
@@ -1085,6 +1149,7 @@ function copyItems(path: string): MenuItem[] {
   ]
 }
 
+/** Open the context menu for a tree row; acts on the whole selection if the row is selected. */
 function openRowMenu(path: string, isDir: boolean, x: number, y: number, from: HTMLElement): void {
   const selected = selectedPaths.has(path)
   const entries: PathReference[] = selected
@@ -1132,6 +1197,7 @@ function openRowMenu(path: string, isDir: boolean, x: number, y: number, from: H
   showTreeMenu(x, y, path, items, from)
 }
 
+/** Open the context menu for the root folder row. */
 function openRootMenu(x: number, y: number): void {
   if (!rootId || filter.value.trim()) return
   showTreeMenu(x, y, rootPath, [
@@ -1161,6 +1227,7 @@ list.addEventListener('keydown', (e) => {
   }
 })
 
+/** Draw the list of recently opened files, hidden when there are none. */
 function renderRecentFiles(show: boolean): void {
   if (!show || recent.current.files.length === 0) {
     recentFilesSection.hidden = true
@@ -1176,6 +1243,7 @@ function renderRecentFiles(show: boolean): void {
   recentFileList.scrollTop = scroll
 }
 
+/** A recent-file button for the current folder, showing its size in the tooltip. */
 function fileItem(path: string, size: number): HTMLElement {
   const slash = path.lastIndexOf('/')
   const item = h(
@@ -1189,7 +1257,9 @@ function fileItem(path: string, size: number): HTMLElement {
   return item
 }
 
+/** Compare two paths ignoring case and separator style. */
 const samePath = (a: string, b: string): boolean => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
+/** Last folder or file name of an absolute path, ignoring trailing separators. */
 const lastSegment = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
 
 /** A recent file from another folder: opening it switches to that folder first. */
@@ -1219,6 +1289,7 @@ function rememberTerm(): void {
   }
 }
 
+/** A history chip with pick and remove buttons; Delete removes it from the keyboard. */
 function chip(text: string, title: string, onPick: () => void, onRemove: () => void, lead: IconName = 'history'): HTMLElement {
   const pick = h('button', { type: 'button', className: 'pick', title }, icon(lead, 12), h('span', { className: 'txt', textContent: text }))
   const remove = h('button', { type: 'button', className: 'x', title: 'Remove from history' }, icon('x', 12))
@@ -1231,6 +1302,7 @@ function chip(text: string, title: string, onPick: () => void, onRemove: () => v
   return h('span', { className: 'chip' }, pick, remove)
 }
 
+/** Container for history chips; the mouse wheel scrolls it sideways. */
 function historyTrack(items: HTMLElement[]): HTMLElement {
   const track = h('div', { className: 'recent-track' }, ...items)
   track.addEventListener('wheel', (event) => {
@@ -1305,6 +1377,7 @@ function setSourceText(text: string, name: IconName): void {
   source.replaceChildren(icon(name, 12), h('span', { className: 'txt', textContent: text }))
 }
 
+/** Show the current folder source label and path in the header, optionally as an error. */
 function setSource(text: string, path: string, error = false): void {
   source.replaceChildren(icon(follow ? 'house' : 'folder-open', 12), h('span', { className: 'txt', textContent: text }))
   source.dataset.text = text
@@ -1331,7 +1404,10 @@ function enterRoot(id: string | null, path: string): void {
   git = null
   gitKey = ''
   filter.value = ''
+  jumpBack.length = 0
+  syncBack()
   if (!viewerView.hidden) backToList()
+  if (mrView.isOpen) closeMr()
 }
 
 /** Follows the workspace focused in Orca; an unchanged focus keeps the list and the open file. */
@@ -1380,10 +1456,12 @@ async function openFolder(input: string, file: string | null = null): Promise<vo
   }
 }
 
+/** Scan the open folder for files; a background scan keeps the current view. Returns false if there is no folder. */
 async function loadFiles(background = false): Promise<boolean> {
   if (!rootId) return false
   const id = rootId
   const scan = ++scanId
+  /** True while this scan is still the latest one for the same folder. */
   const current = () => id === rootId && scan === scanId
   scanning = true
   if (!background) {
@@ -1432,6 +1510,7 @@ async function loadFiles(background = false): Promise<boolean> {
 const FILESYSTEM_POLL_MS = 1_500
 let checkingChanges = false
 
+/** Poll the host for changes to the folder and the open file while the panel is visible. */
 async function checkForChanges(): Promise<void> {
   if (!rootId || checkingChanges || document.visibilityState !== 'visible') return
   const id = rootId
@@ -1471,16 +1550,19 @@ function looksBinary(bytes: Uint8Array): boolean {
   return !/^utf-(16|32)/.test(detectEncoding(head).encoding)
 }
 
+/** Decode base64 into `target` at an offset and return the number of bytes written. */
 function base64ToBytes(data: string, target: Uint8Array, at: number): number {
   const raw = atob(data)
   for (let i = 0; i < raw.length; i++) target[at + i] = raw.charCodeAt(i)
   return raw.length
 }
 
+/** Open a file in the viewer; stale replies are dropped if another file or folder was opened meanwhile. */
 async function openFile(path: string, updatedRevision?: string): Promise<void> {
   if (!rootId) return
   const id = rootId
   const request = ++readId
+  /** True while this read is still the latest one and the viewer is shown. */
   const active = () => id === rootId && request === readId && !viewerView.hidden
   readingFile = true
   openPath = path
@@ -1531,7 +1613,11 @@ async function openFile(path: string, updatedRevision?: string): Promise<void> {
   }
 }
 
+/** Close the viewer and return to the file list, dropping the jump history. */
 function backToList(): void {
+  jumpBack.length = 0
+  syncBack()
+  closeDefinitions()
   readId++
   readingFile = false
   viewerView.hidden = true
@@ -1587,7 +1673,7 @@ filter.addEventListener('keydown', (e) => {
     ;(list.querySelector('.trow.file') as HTMLButtonElement | null)?.click()
   }
 })
-backBtn.addEventListener('click', backToList)
+backBtn.addEventListener('click', goBack)
 editBtn.addEventListener('click', async () => {
   if (!rootId || !openPath) return
   editBtn.disabled = true
@@ -1605,7 +1691,61 @@ reloadBtn.addEventListener('click', () => {
 document.addEventListener('keydown', (e) => {
   if (e.altKey && e.key === 'ArrowLeft' && !viewerView.hidden) {
     e.preventDefault()
-    backToList()
+    goBack()
+  }
+})
+// Mouse back button (the side button) does the same as Alt+←.
+document.addEventListener('mouseup', (e) => {
+  if (e.button === 3 && !viewerView.hidden) {
+    e.preventDefault()
+    goBack()
+  }
+})
+
+// Ctrl/Cmd+click on a name in the viewer: go to where it is declared; several places open a list.
+const jumpBack: Array<{ path: string; line: number }> = []
+/** Open a file (if not already shown) and scroll to a position. */
+async function showAt(path: string, index: number): Promise<void> {
+  if (path !== openPath) await openFile(path)
+  goToLine(index)
+}
+/** One step back through the Ctrl+click jumps; with none left, back to the file list. */
+function goBack(): void {
+  const previous = jumpBack.pop()
+  syncBack()
+  if (previous) void showAt(previous.path, previous.line)
+  else backToList()
+}
+/** Update the back button label and tooltip from the jump history. */
+function syncBack(): void {
+  const n = jumpBack.length
+  const last = jumpBack[n - 1]
+  backBtn.replaceChildren(icon('arrow-left', 15), n ? `Back (${n})` : 'Files')
+  backBtn.title = n && last ? `Back to ${last.path.slice(last.path.lastIndexOf('/') + 1)}:${last.line + 1} (Alt+←)` : 'Back to the file list (Alt+←)'
+}
+/** Jump to a definition hit, remembering the clicked line so Back can return to it. */
+async function gotoHit(hit: DefinitionHit, from: number): Promise<void> {
+  if (!rootId || !openPath) return
+  // Come back to the line that was clicked, not to wherever the view happened to be scrolled.
+  jumpBack.push({ path: openPath, line: from })
+  if (jumpBack.length > 50) jumpBack.shift()
+  syncBack()
+  await showAt(hit.path, hit.line - 1)
+}
+onDefine(async ({ name, line, x, y }) => {
+  if (!rootId || !openPath) return
+  const id = rootId
+  const from = openPath
+  try {
+    const { definitions, truncated } = await orca.plugin.request('lev.define', { rootId: id, name, path: from }, { timeoutMs: 60_000 })
+    if (id !== rootId || from !== openPath) return
+    // Clicking the declaration itself has nowhere to go.
+    const others = definitions.filter((d) => !(d.path === from && d.line === line + 1))
+    if (others.length === 0) notify(definitions.length ? `This is where ${name} is declared.` : `No declaration of "${name}" found.`)
+    else if (others.length === 1) void gotoHit(others[0], line)
+    else showDefinitions(name, others, truncated, x, y, (hit) => void gotoHit(hit, line))
+  } catch (err) {
+    notify(`Could not look up ${name}: ${errorText(err)}`, true)
   }
 })
 
