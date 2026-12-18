@@ -1,4 +1,5 @@
 import type { GitStatus } from './git-status'
+import type { SourceAction, SourceDiff, SourceStatus } from './source-control'
 import type { MrBranches, MrCommit, MrDiff, MrRange, MrSummary } from './merge-request'
 
 /** One place a name is declared, for Ctrl+click "go to definition". */
@@ -60,6 +61,18 @@ declare module 'orca' {
     'lev.git': {
       input: { rootId: string }
       output: GitStatus
+    }
+    'lev.sourceStatus': {
+      input: { rootId: string }
+      output: SourceStatus
+    }
+    'lev.sourceDiff': {
+      input: { rootId: string; selection: SourceDiff }
+      output: { text: string; truncated: boolean }
+    }
+    'lev.sourceAction': {
+      input: { rootId: string; branch: string | null; action: SourceAction }
+      output: { completed: true }
     }
     /**
      * Tree operations: create, rename, move, duplicate, move to the Recycle Bin, reveal.

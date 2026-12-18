@@ -1,6 +1,6 @@
 /**
  * Encoding Explorer as a sidebar panel: pick a file, the worker reads its raw bytes, and the
- * shared viewer decodes and shows them. Read-only. The panel follows the workspace focused in Orca
+ * shared viewer decodes and shows them. The panel follows the workspace focused in Orca
  * until the user types a folder (or file) path; ⌂ goes back to following Orca. One history of
  * searches, folders and files is kept for the whole plugin.
  */
@@ -20,6 +20,7 @@ import { ancestors, buildTree, visibleRows, type Folder, type Row } from './expl
 import { nameProblem, stemRange } from './explorer/names'
 import { openSmallDialog, showTreeMenu, type MenuItem } from './explorer/tree-menu'
 import { createMrView } from './merge-request/view'
+import { createSourceView } from './source-control/view'
 import { closeDefinitions, showDefinitions } from './definition/picker'
 import type { DefinitionHit } from '../shared/protocol'
 
@@ -328,6 +329,25 @@ mrBtn.addEventListener('click', () => {
   filesView.hidden = true
   mrView.open()
 })
+const sourceView = createSourceView(
+  () => {
+    sourceView.close()
+    filesView.hidden = false
+    void loadGit()
+    renderList()
+  },
+  () => {
+    if (!rootId) return
+    sourceView.close()
+    mrView.open()
+  }
+)
+const sourceBtn = iconButton('git-branch', 'Source Control: stage, commit and push', 'small')
+sourceBtn.addEventListener('click', () => {
+  if (!rootId) return
+  filesView.hidden = true
+  sourceView.open(rootId)
+})
 /** Leave the merge-request view and go back to the file list, refreshing git state. */
 function closeMr(): void {
   mrView.close()
@@ -335,7 +355,7 @@ function closeMr(): void {
   void loadGit()
   renderList()
 }
-document.body.append(h('div', { className: 'pane' }, filesView, viewerView, mrView.element))
+document.body.append(h('div', { className: 'pane' }, filesView, viewerView, mrView.element, sourceView.element))
 
 let files: Array<{ path: string; size: number }> = []
 let truncated = false
@@ -426,7 +446,7 @@ function renderList(): void {
       h('span', { textContent: terms.length ? 'Matches' : lastSegment(rootPath) || 'Files' }),
       gitInfo(),
       selectionCount,
-      terms.length === 0 ? h('span', { className: 'end' }, git ? mrBtn : '', collapse) : ''
+      terms.length === 0 ? h('span', { className: 'end' }, git ? sourceBtn : '', git ? mrBtn : '', collapse) : ''
     )
   )
   for (const row of rows) items.push(treeRow(row))
@@ -1408,6 +1428,10 @@ function enterRoot(id: string | null, path: string): void {
   syncBack()
   if (!viewerView.hidden) backToList()
   if (mrView.isOpen) closeMr()
+  if (sourceView.isOpen) {
+    sourceView.close()
+    filesView.hidden = false
+  }
 }
 
 /** Follows the workspace focused in Orca; an unchanged focus keeps the list and the open file. */

@@ -1,7 +1,7 @@
 /**
  * Worker for the Encoding Explorer panel: lists the files of a local folder and reads their
  * raw bytes. The viewer reads files and the tree delegates file operations to files/file-ops.ts.
- * The worker does not open network connections.
+ * Source Control delegates Git operations, including a user-initiated push, to Git.
  *
  * Two kinds of root are served: the workspace focused in Orca (checked on every call), and a local
  * folder the user typed into the panel (`lev.open`), registered under an id for this session. The
@@ -19,6 +19,7 @@ import { MATERIAL_SVGS } from './icons/material-svgs'
 import { parsePorcelain, type GitStatus } from '../shared/git-status'
 import { fileOp } from './files/file-ops'
 import { listBranches, mrCommits, mrDiff, mrSummary, type RunGit } from './git/merge-request'
+import { repositoryOf, sourceAction, sourceDiff, sourceStatus } from './git/source-control'
 import { findDefinitions, isIdentifier } from './navigation/definitions'
 
 /** Folders the search scan does not enter (huge, rarely searched); the tree still shows them. */
@@ -782,6 +783,17 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
     fileOp((await focusedRoot(orca, rootId, opened)).path, op, path, op === 'move' ? destination : name)
   )
   orca.panels.handle('lev.git', async ({ rootId }) => gitStatus((await focusedRoot(orca, rootId, opened)).path))
+  orca.panels.handle('lev.sourceStatus', async ({ rootId }) =>
+    sourceStatus(await repositoryOf((await focusedRoot(orca, rootId, opened)).path))
+  )
+  orca.panels.handle('lev.sourceDiff', async ({ rootId, selection }) =>
+    sourceDiff(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), selection)
+  )
+  orca.panels.handle('lev.sourceAction', async ({ rootId, branch, action }) => {
+    const repository = await repositoryOf((await focusedRoot(orca, rootId, opened)).path)
+    await sourceAction(repository, branch, action)
+    return { completed: true as const }
+  })
   orca.panels.handle('lev.define', async ({ rootId, name, path }) => {
     if (!isIdentifier(name)) throw refuse('invalid_params', 'Ctrl+click a function, class or constant name.')
     const root = await focusedRoot(orca, rootId, opened)

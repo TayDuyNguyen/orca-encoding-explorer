@@ -1,4 +1,4 @@
-// Minimal Node typings for the worker (only what worker/main.ts uses), so `tsc` checks it without
+// Minimal Node typings for the worker, so `tsc` checks it without
 // an npm install. Orca runs the worker in Node, where these modules exist.
 declare module 'node:fs/promises' {
   export type Dirent = { name: string; isDirectory(): boolean; isFile(): boolean }
@@ -10,6 +10,7 @@ declare module 'node:fs/promises' {
   }
   export function readdir(path: string): Promise<string[]>
   export function readdir(path: string, options: { withFileTypes: true }): Promise<Dirent[]>
+  export function readFile(path: string, encoding: 'utf8'): Promise<string>
   export function stat(path: string): Promise<Stats>
   export function realpath(path: string): Promise<string>
   export function open(path: string, flags: 'r' | 'wx'): Promise<FileHandle>
@@ -57,8 +58,9 @@ declare class Buffer extends Uint8Array {
 
 declare module 'node:child_process' {
   export type ChildProcess = {
-    stdin: { end(data: string | Uint8Array): void } | null
+    stdin: { end(data: string | Uint8Array): void; on(event: 'error', listener: (error: Error) => void): void } | null
     stdout: { on(event: 'data', listener: (chunk: Uint8Array) => void): void } | null
+    stderr: { on(event: 'data', listener: (chunk: Uint8Array) => void): void } | null
     kill(): void
     on(event: 'error', listener: (err: Error) => void): void
     on(event: 'close', listener: (code: number | null) => void): void

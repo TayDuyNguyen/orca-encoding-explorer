@@ -947,7 +947,9 @@ view.addEventListener('click', (e) => {
   }
 })
 // While Ctrl is held the code shows a pointer, so it is clear that a click will jump.
-const setJumpCursor = (on: boolean): void => view.classList.toggle('jump', on)
+const setJumpCursor = (on: boolean): void => {
+  view.classList.toggle('jump', on)
+}
 window.addEventListener('keydown', (e) => (e.key === 'Control' || e.key === 'Meta') && setJumpCursor(true))
 window.addEventListener('keyup', (e) => (e.key === 'Control' || e.key === 'Meta') && setJumpCursor(false))
 window.addEventListener('blur', () => setJumpCursor(false))

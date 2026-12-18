@@ -39,6 +39,7 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
   - file lớn hơn 64 MiB.
 - **Đọc theo khúc 512 KiB**, vì mỗi câu trả lời của worker tối đa 1 MiB.
 - **Hiện tất cả như Explorer của Orca:** file/thư mục ẩn (`.env`, `.git`, `.claude`…) và `node_modules`, `vendor` đều có trong cây và mở được. Cây nạp từng thư mục khi bạn mở nên không giới hạn số file (tối đa 10.000 mục mỗi thư mục).
+- **Source Control.** Bấm biểu tượng nhánh Git ở đầu cây thư mục. Chọn file để xem diff, dùng **+** hoặc **−** để stage hoặc unstage, nhập nội dung commit rồi bấm **Commit** và **Push**. **Stage all** và **Unstage all** áp dụng cho cả repo, kể cả khi Explorer đang mở một thư mục con. Dùng **Publish branch** để đặt upstream ở lần push đầu tiên.
 - **Trạng thái Git (chỉ đọc).** Nếu thư mục nằm trong một repo git, worker chạy `git --no-optional-locks status --porcelain=v1 -z --ignored=matching -- .` (không qua shell, không đụng `.git/index`) mỗi 10 giây khi panel đang hiện. File thay đổi được tô màu như VS Code (M sửa, A thêm, R đổi tên, D xoá, U chưa track, C xung đột), thư mục chứa thay đổi có chấm màu, file bị ignore bị làm mờ, đầu cây hiện tên nhánh và số thay đổi. Không có git hoặc không phải repo thì cây giữ nguyên, không tô màu.
 - **Ô lọc (tìm kiếm)** dùng chỉ mục bỏ qua `.git`, `node_modules`, `vendor`, `bower_components`, `__pycache__`, dừng ở 200.000 file.
 
