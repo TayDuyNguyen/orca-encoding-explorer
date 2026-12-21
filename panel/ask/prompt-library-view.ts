@@ -25,6 +25,9 @@ style.textContent = `
 .prompt-library .variable-summary span { font-size: 12px; color: var(--orca-muted-foreground, #aaa); }
 .prompt-library .variable-summary code { font-family: var(--orca-font-mono, monospace); font-size: 12px; overflow-wrap: anywhere; }
 .prompt-library .form-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.prompt-library .prompt-action { display: inline-flex; align-items: center; gap: 5px; }
+.prompt-library .prompt-action .ico { flex: none; }
+.prompt-library .prompt-action.primary .ico { color: inherit; }
 .prompt-library .library-status { font-size: 12px; color: var(--orca-muted-foreground, #aaa); }
 .prompt-library .library-status:empty { display: none; }
 `
@@ -46,17 +49,17 @@ chat.setAttribute('aria-label', 'Destination chat')
 const promptList = h('div', { className: 'prompt-list' })
 const search = h('input', { type: 'search', className: 'prompt-search', placeholder: 'Search prompts…' })
 search.setAttribute('aria-label', 'Search prompts')
-const newBtn = h('button', { type: 'button', textContent: 'Add prompt' })
+const newBtn = h('button', { type: 'button', className: 'prompt-action' }, icon('file-plus', 14), 'Add prompt')
 newBtn.setAttribute('aria-expanded', 'false')
 newBtn.setAttribute('aria-controls', 'library-prompt-form')
-const closeBtn = h('button', { type: 'button', textContent: 'Close' })
+const closeBtn = h('button', { type: 'button', className: 'prompt-action' }, icon('x', 14), 'Close')
 const name = h('input', { type: 'text', maxLength: MAX_PROMPT_NAME, required: true, placeholder: 'Prompt name' })
 name.setAttribute('aria-label', 'Prompt name')
 const text = h('textarea', { rows: 4, required: true, placeholder: 'Prompt text' })
 text.setAttribute('aria-label', 'Prompt text')
 const variableSummary = h('div', { className: 'variable-summary', role: 'status', hidden: true })
-const cancelBtn = h('button', { type: 'button', textContent: 'Cancel' })
-const saveBtn = h('button', { type: 'submit', className: 'primary', textContent: 'Save' })
+const cancelBtn = h('button', { type: 'button', className: 'prompt-action' }, icon('x', 14), 'Cancel')
+const saveBtn = h('button', { type: 'submit', className: 'primary prompt-action' }, icon('check', 14), 'Save')
 const formTitle = h('h3')
 const form = h('form', { id: 'library-prompt-form', hidden: true }, formTitle, name, text, variableSummary, h('div', { className: 'form-actions' }, cancelBtn, saveBtn))
 const status = h('div', { className: 'library-status', role: 'status' })

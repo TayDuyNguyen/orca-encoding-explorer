@@ -125,8 +125,8 @@ test('edit focuses the file in Orca and opens Markdown in Source', async () => {
     await assert.rejects(() => worker.request('lev.edit', { rootId: 'w1', path: '../secret.txt' }))
     await assert.rejects(() => worker.request('lev.edit', { rootId: 'w1', path: 'SRC' }))
     assert.deepEqual(calls, [
-      ['file', 'open', '--path', 'SRC/M_test/Frm1.frm', '--worktree', 'w1', '--focus', '--environment', 'local', '--json'],
-      ['file', 'open', '--path', 'notes.md', '--worktree', 'w1', '--focus', '--line', '1', '--environment', 'local', '--json']
+      ['file', 'open', '--path', 'SRC/M_test/Frm1.frm', '--worktree', `path:${fx.root}`, '--focus', '--environment', 'local', '--json'],
+      ['file', 'open', '--path', 'notes.md', '--worktree', `path:${fx.root}`, '--focus', '--line', '1', '--environment', 'local', '--json']
     ])
     assert.equal(host.callsOf('editor.open').length, 0)
     assert.equal(host.callsOf('workspace.open').length, 0)

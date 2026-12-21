@@ -6,7 +6,37 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { canDiscard } from '../../shared/source-control'
 import { convertText } from '../../viewer/encoding/convert'
 import { decode } from '../../viewer/encoding/encoding'
-import { conflictFile, resolveConflictFile, sourceAction, sourceStatus } from './source-control'
+import { conflictFile, resolveConflictFile, sourceAction, sourceCommitFiles, sourceDiff, sourceStatus } from './source-control'
+
+test('commit history lists every changed file and loads each patch separately', () => withRepository(async (root) => {
+  await writeFile(join(root, 'first.txt'), 'one\n')
+  await writeFile(join(root, 'second.txt'), 'two\n')
+  await git(root, ['add', '.'])
+  await git(root, ['commit', '--quiet', '-m', 'Two files'])
+  const hash = (await git(root, ['rev-parse', 'HEAD'])).trim()
+  assert.deepEqual((await sourceCommitFiles(root, hash)).files, ['first.txt', 'second.txt'])
+  const patch = await sourceDiff(root, { commit: hash, path: 'second.txt' })
+  assert.match(patch.text, /two/)
+  assert.ok(!/first\.txt/.test(patch.text))
+}))
+
+test('merge history lists files changed against the first parent', () => withRepository(async (root) => {
+  await writeFile(join(root, 'base.txt'), 'base\n')
+  await git(root, ['add', '.'])
+  await git(root, ['commit', '--quiet', '-m', 'Base'])
+  await git(root, ['checkout', '-q', '-b', 'feature'])
+  await writeFile(join(root, 'feature.txt'), 'feature\n')
+  await git(root, ['add', '.'])
+  await git(root, ['commit', '--quiet', '-m', 'Feature'])
+  await git(root, ['checkout', '-q', 'main'])
+  await writeFile(join(root, 'main.txt'), 'main\n')
+  await git(root, ['add', '.'])
+  await git(root, ['commit', '--quiet', '-m', 'Main'])
+  await git(root, ['merge', '--no-ff', '-q', 'feature', '-m', 'Merge feature'])
+  const hash = (await git(root, ['rev-parse', 'HEAD'])).trim()
+  assert.deepEqual((await sourceCommitFiles(root, hash)).files, ['feature.txt'])
+  assert.match((await sourceDiff(root, { commit: hash, path: 'feature.txt' })).text, /feature/)
+}))
 import * as main from '../main'
 
 function git(root: string, args: string[], expectedExit = 0): Promise<string> {
@@ -141,6 +171,9 @@ test('bulk stage and unstage leave merge conflicts alone, and the editor saves C
 test('source control opens repository-relative files when the explorer is on a subfolder', () => withRepository(async (root) => {
   await mkdir(join(root, 'nested'))
   await writeFile(join(root, 'inventory.csv'), 'sku,title\n')
+  await git(root, ['add', 'inventory.csv'])
+  await git(root, ['commit', '--quiet', '-m', 'Initial inventory'])
+  await writeFile(join(root, 'inventory.csv'), 'sku,title\n1,Book\n')
   const host = mockHost({
     results: {
       'workspace.list': {
@@ -164,7 +197,11 @@ test('source control opens repository-relative files when the explorer is on a s
     const path = 'inventory.csv'
     await assert.rejects(() => worker.request('lev.edit', { rootId, path }))
     assert.deepEqual(await worker.request('lev.edit', { rootId, path, repositoryRelative: true }), { opened: true })
-    assert.deepEqual(calls, [['file', 'open', '--path', 'inventory.csv', '--worktree', 'repo', '--focus', '--environment', 'local', '--json']])
+    assert.deepEqual(await worker.request('lev.editDiff', { rootId, path, side: 'unstaged' }), { opened: true })
+    assert.deepEqual(calls, [
+      ['file', 'open', '--path', 'inventory.csv', '--worktree', `path:${root}`, '--focus', '--environment', 'local', '--json'],
+      ['file', 'diff', '--path', 'inventory.csv', '--worktree', `path:${root}`, '--focus', '--environment', 'local', '--json']
+    ])
   } finally {
     await worker.deactivate()
   }

@@ -35,8 +35,56 @@ export interface SourceStatus {
 
 export type SourceDiff =
   | { path: string; side: 'staged' | 'unstaged' }
-  | { commit: string }
+  | { commit: string; path?: string }
   | { stash: number; hash: string }
+
+export interface NumberedDiffLine {
+  text: string
+  oldNo: number | null
+  newNo: number | null
+  kind: 'meta' | 'context' | 'add' | 'del'
+}
+
+export interface DiffFileSection { path: string; patch: string }
+
+/** Split a multi-file Git patch so the viewer can name and select one file at a time. */
+export function splitDiffFiles(text: string): DiffFileSection[] {
+  const sections: string[][] = []
+  let current: string[] | null = null
+  for (const line of text.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      current = [line]
+      sections.push(current)
+    } else if (current) current.push(line)
+  }
+  return sections.map((lines) => {
+    const newPath = lines.find((line) => line.startsWith('+++ '))?.slice(4)
+    const oldPath = lines.find((line) => line.startsWith('--- '))?.slice(4)
+    const fallback = /^diff --git a\/(.*?) b\/(.*)$/.exec(lines[0])?.[2] ?? lines[0].slice(11)
+    const marked = newPath && newPath !== '/dev/null' ? newPath : oldPath && oldPath !== '/dev/null' ? oldPath : fallback
+    const path = marked.replace(/^(?:a|b)\//, '').replace(/^"|"$/g, '')
+    return { path, patch: lines.join('\n') }
+  })
+}
+
+/** Keep Git's headers while numbering each side of every unified-diff hunk. */
+export function numberDiffLines(text: string): NumberedDiffLine[] {
+  let oldNo = 0
+  let newNo = 0
+  let inHunk = false
+  return text.split('\n').map((line) => {
+    const hunk = /^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@/.exec(line)
+    if (hunk) {
+      oldNo = Number(hunk[1]); newNo = Number(hunk[2]); inHunk = true
+      return { text: line, oldNo: null, newNo: null, kind: 'meta' as const }
+    }
+    if (line.startsWith('diff --git ') || line.startsWith('@@@ ')) inHunk = false
+    if (inHunk && line.startsWith('+')) return { text: line, oldNo: null, newNo: newNo++, kind: 'add' as const }
+    if (inHunk && line.startsWith('-')) return { text: line, oldNo: oldNo++, newNo: null, kind: 'del' as const }
+    if (inHunk && line.startsWith(' ')) return { text: line, oldNo: oldNo++, newNo: newNo++, kind: 'context' as const }
+    return { text: line, oldNo: null, newNo: null, kind: 'meta' as const }
+  })
+}
 
 export interface SourceCommit {
   hash: string

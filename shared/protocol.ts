@@ -79,6 +79,10 @@ declare module 'orca' {
       input: { rootId: string; selection: SourceDiff }
       output: { text: string; truncated: boolean }
     }
+    'lev.sourceCommitFiles': {
+      input: { rootId: string; commit: string }
+      output: { files: string[] }
+    }
     'lev.sourceAction': {
       input: { rootId: string; branch: string | null; action: SourceAction }
       output: { completed: true }
@@ -148,6 +152,11 @@ declare module 'orca' {
     /** Opens the viewed file in the native Orca editor. */
     'lev.edit': {
       input: { rootId: string; path: string; repositoryRelative?: boolean }
+      output: { opened: true }
+    }
+    /** Opens a changed file in Orca's native colored diff tab. */
+    'lev.editDiff': {
+      input: { rootId: string; path: string; side: 'staged' | 'unstaged' }
       output: { opened: true }
     }
     /** Where a function, class or constant is declared (text search in files of the same language). */

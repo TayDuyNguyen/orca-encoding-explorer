@@ -1,8 +1,10 @@
 import '../../shared/protocol'
-import { canDiscard, isStaged, type GitStash, type SourceAction, type SourceCommit, type SourceDiff, type SourceStatus } from '../../shared/source-control'
+import { canDiscard, isStaged, numberDiffLines, splitDiffFiles, type GitStash, type SourceAction, type SourceCommit, type SourceDiff, type SourceStatus } from '../../shared/source-control'
 import type { MrBranches } from '../../shared/merge-request'
 import { createConflictEditor } from './conflict'
+import { graphRows, type GraphRow } from './graph'
 import { openSmallDialog } from '../explorer/tree-menu'
+import { icon, type IconName } from '../../shared/icons'
 
 const style = document.createElement('style')
 style.textContent = `
@@ -13,22 +15,60 @@ style.textContent = `
 .sc-head { background: var(--orca-card, #252526); }
 .sc-tabs { display: flex; flex-wrap: wrap; gap: 3px; padding: 4px 8px; border-bottom: 1px solid var(--orca-border, #333); }
 .sc-tabs [aria-pressed="true"] { background: var(--orca-accent, #36363a); color: var(--orca-accent-foreground, inherit); }
+.sc-tabs button { display: inline-flex; align-items: center; gap: 5px; }
+.sc-tabs button .ico { flex: none; color: var(--orca-muted-foreground, #999); }
+.sc-tabs button[aria-pressed="true"] .ico { color: var(--orca-primary, #85baff); }
+.sc-tabs .lev-combo:has(.sc-history-files) { margin-left: auto; max-width: min(52%, 420px); }
+.sc-tabs .lev-combo:has(.sc-history-files) .lev-combo-button { width: 100%; min-width: 150px; }
 .sc-body { display: flex; flex: 1; min-height: 0; }
 .sc-body > * { min-width: 0; }
 .sc-status { padding: 5px 9px; }
 .sc-status:empty { display: none; }
 .sc-ref-row { display: flex; gap: 4px; align-items: center; min-width: 0; }
 .sc-ref-row .sc-path { flex: 1; }
+.sc-path { justify-content: flex-start; }
+.sc-branch-row { min-height: 36px; padding: 2px 4px; border-radius: 6px; }
+.sc-branch-row:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 6%, transparent); }
+.sc-branch-row.current { background: color-mix(in srgb, var(--orca-primary, #6295d6) 13%, transparent); box-shadow: inset 2px 0 var(--orca-primary, #6295d6); }
+.sc-branch-row .sc-path { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sc-branch-row .sc-path .ico { flex: none; color: var(--orca-muted-foreground, #999); }
+.sc-branch-row.current .sc-path .ico { color: var(--orca-primary, #6295d6); }
+.sc-branch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--orca-font-mono, Consolas, monospace); }
+.sc-branch-name .scope { color: var(--orca-muted-foreground, #999); }
+.sc-branch-name strong { color: var(--orca-foreground, #eee); font-weight: 600; }
+.sc-branch-row.current .sc-branch-name strong { color: var(--orca-primary, #85baff); }
+.sc-branch-current { flex: none; padding: 2px 6px; border-radius: 999px; font-size: 10px;
+  background: color-mix(in srgb, var(--orca-primary, #6295d6) 19%, transparent); color: var(--orca-foreground, #eee); }
+.sc-branch-copy { flex: none; width: 28px; padding: 0 !important; }
+.sc-branch-group { margin: 10px 3px 4px; padding: 4px 2px; border-bottom: 1px solid var(--orca-border, #444); }
+.sc-branch-group .ico { color: var(--orca-primary, #85baff); }
+.sc-branch-group .count { margin-left: auto; color: var(--orca-muted-foreground, #999); }
 .sc-commit-row { display: grid; width: 100%; gap: 2px; }
 .sc-commit-row > span { overflow: hidden; text-overflow: ellipsis; }
+.sc-history-row { width: 100%; }
+.sc-graph { flex: none; overflow: visible; }
+.sc-graph path { fill: none; stroke-width: 2; }
+.sc-graph circle { stroke: var(--orca-background, #202020); stroke-width: 2; }
+.sc-ref-chip { display: inline-block; margin: 1px 4px 1px 0; padding: 1px 5px; border: 1px solid var(--orca-border, #444); border-radius: 8px; font-size: 11px; color: var(--orca-foreground, inherit); }
 .sc-stash-section .acts { display: flex; flex-wrap: wrap; gap: 4px; }
-@media (max-width: 699px) { .sc-body.sc-reading > .sc-list { display: none; } }
+@media (max-width: 699px) { .sc-body.sc-reading > .sc-list, .sc-sash { display: none !important; } }
 @media (min-width: 700px) {
-  .sc-body.sc-reading > .sc-list { flex: 0 0 clamp(220px, 31%, 330px); border-right: 1px solid var(--orca-border, #333); }
+  .sc-body.sc-reading > .sc-list { flex: 0 0 var(--sc-list-width, 50%); }
 }
+.sc-sash { flex: 0 0 6px; cursor: col-resize; background: var(--orca-border, #333); }
+.sc-sash:hover, .sc-sash:focus-visible { background: var(--orca-primary, #6295d6); outline: none; }
 .sc-head strong, .sc-path, .sc-group-head summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-form { display: grid; gap: 8px; }
 .sc-actions { flex-wrap: wrap; }
+.sc button.sc-action { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.sc button.sc-action .ico { flex: none; }
+.sc .sc-action-danger .ico, .sc .sc-code.danger { color: var(--orca-destructive, #e76b6b); }
+.sc .sc-action-positive .ico, .sc .sc-code.added { color: var(--orca-success, #51b579); }
+.sc .sc-code.deleted { color: var(--orca-destructive, #e76b6b); }
+.sc .sc-code.modified { color: var(--orca-warning, #d6a85c); }
+.sc .sc-action-info .ico { color: var(--orca-primary, #85baff); }
+.sc .sc-group-head .ico { flex: none; color: var(--orca-muted-foreground, #999); }
+.sc .sc-group-head.sc-conflict .ico { color: var(--orca-destructive, #e76b6b); }
 .sc-remote-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .sc-amend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--orca-muted-foreground, #aaa); }
 .sc-amend input { width: auto; }
@@ -57,7 +97,15 @@ style.textContent = `
 .sc-note { overflow-wrap: anywhere; white-space: pre-wrap; }
 .sc [role="alert"] { color: var(--orca-destructive, #f66); }
 .sc-diff { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
+.sc-diff-file { margin: 14px 0 5px; padding: 6px 8px; max-width: min(900px, calc(100vw - 40px)); font-weight: 600; color: #75b6ff;
+  background: color-mix(in srgb, #75b6ff 10%, transparent); border-left: 2px solid #75b6ff;
+  overflow-wrap: anywhere; scroll-margin-top: 8px; }
+html.light .sc-diff-file { color: #1369b3; background: color-mix(in srgb, #1369b3 9%, transparent); border-left-color: #1369b3; }
 .sc-diff pre { margin: 8px 0; font: 12px/1.5 var(--orca-font-mono, Consolas, monospace); }
+.sc-diff-lines { margin-top: 8px; width: max-content; min-width: 100%; font: 12px/1.5 var(--orca-font-mono, Consolas, monospace); }
+.sc-diff-line { display: flex; white-space: pre; min-height: 18px; }
+.sc-diff-no { flex: 0 0 4ch; padding: 0 5px; text-align: right; user-select: none; color: var(--orca-muted-foreground, #888); border-right: 1px solid var(--orca-border, #444); }
+.sc-diff-code { padding: 0 6px; }
 .sc-diff .add { background: color-mix(in srgb, #2f9e44 18%, transparent); }
 .sc-diff .del { background: color-mix(in srgb, #e03131 18%, transparent); }
 .sc-stash-dialog label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
@@ -91,13 +139,67 @@ function button(label: string, run: () => void, title = label, className = 'ghos
   el.title = title
   el.setAttribute('aria-label', title)
   el.onclick = run
+  decorateAction(el, label)
   return el
+}
+
+/** Give Git actions a consistent icon and semantic colour without colouring the whole panel. */
+function decorateAction(el: HTMLButtonElement, label: string): void {
+  const actions: Record<string, [IconName, 'positive' | 'danger' | 'info' | 'neutral']> = {
+    'Fetch': ['arrow-down', 'info'], 'Pull': ['arrow-down', 'info'], 'Push': ['arrow-up', 'info'],
+    'Publish branch': ['arrow-up', 'info'], 'Commit': ['check', 'positive'],
+    'Commit & Push': ['send', 'positive'], 'Create stash': ['clipboard-list', 'positive'],
+    '+ Create…': ['clipboard-list', 'positive'], 'Apply': ['corner-down-left', 'positive'],
+    'Apply latest': ['corner-down-left', 'positive'], 'Apply with index': ['corner-down-left', 'positive'],
+    'Pop': ['arrow-down', 'info'], 'Pop latest': ['arrow-down', 'info'],
+    'Pop with index': ['arrow-down', 'info'], 'Diff': ['file-code', 'info'],
+    'Resolve': ['pencil', 'info'], 'Ours': ['arrow-left', 'info'], 'Theirs': ['arrow-right', 'info'],
+    'Clear all': ['trash-2', 'danger'], 'Drop': ['trash-2', 'danger'],
+    'Copy': ['copy', 'neutral'], 'Copy reference': ['copy', 'neutral'],
+    'Create branch…': ['git-branch', 'positive'], 'Rename…': ['pencil', 'neutral'],
+    'Export as patch': ['file-plus', 'info'], 'Refresh': ['refresh-cw', 'neutral'],
+    'MR Preview': ['git-pull-request', 'info'], 'Files': ['arrow-left', 'neutral'],
+    'All branches': ['git-branch', 'neutral'], 'Current branch': ['git-branch', 'info'],
+    'Source': ['file-code', 'info'], 'Panel': ['file-text', 'neutral'],
+    'More actions': ['ellipsis', 'neutral'], '⋯': ['ellipsis', 'neutral'],
+    '✎ Edit file': ['pencil', 'info']
+  }
+  const action = actions[label] ?? (label.startsWith('← ') ? ['arrow-left', 'neutral'] as const
+    : label.includes('Discard') ? ['refresh-ccw', 'danger'] as const
+    : label.includes('Unstage') ? ['x', 'danger'] as const
+      : label.includes('Stage') ? ['file-plus', 'positive'] as const : undefined)
+  if (!action) return
+  if (label.startsWith('← ')) el.textContent = label.slice(2)
+  if (label === '⋯') el.textContent = ''
+  el.classList.add('sc-action', `sc-action-${action[1]}`)
+  el.prepend(icon(action[0], 14))
 }
 
 function div(className: string): HTMLDivElement {
   const el = document.createElement('div')
   el.className = className
   return el
+}
+
+function renderPatchLines(patch: string, truncated: boolean, hideFileMetadata = false): DocumentFragment {
+  const fragment = document.createDocumentFragment()
+  const lines = numberDiffLines(patch).filter((line) => !hideFileMetadata || !/^(?:diff --git |index |--- |\+\+\+ )/.test(line.text))
+  for (const line of lines.slice(0, 7500)) {
+    const row = div('sc-diff-line' + (line.kind === 'add' ? ' add' : line.kind === 'del' ? ' del' : ''))
+    for (const number of [line.oldNo, line.newNo]) {
+      const gutter = document.createElement('span')
+      gutter.className = 'sc-diff-no'
+      gutter.textContent = number === null ? '' : String(number)
+      row.append(gutter)
+    }
+    const code = document.createElement('span')
+    code.className = 'sc-diff-code'
+    code.textContent = line.text
+    row.append(code)
+    fragment.append(row)
+  }
+  if (truncated || lines.length > 7500) fragment.append('Diff truncated.')
+  return fragment
 }
 
 /** A small confirm-or-cancel overlay; resolves true when the user confirms. */
@@ -234,13 +336,15 @@ function stashDialog(files: string[], hasStaged: boolean): Promise<StashChoice |
   })
 }
 
-export function createSourceView(onBack: () => void, onMr: () => void) {
+export function createSourceView(onBack: () => void, onMr: () => void, onNavigate?: (view: 'changes' | 'branches' | 'history' | 'stash') => void) {
   const element = div('sc')
   element.hidden = true
   const head = div('sc-head')
   const title = document.createElement('strong')
   const refresh = button('Refresh', () => void reload())
-  head.append(button('← Files', onBack), title, refresh, button('MR Preview', onMr))
+  const back = button('Files', onBack)
+  const mr = button('MR Preview', onMr)
+  head.append(back, title, refresh, mr)
   type View = 'changes' | 'branches' | 'history' | 'stash'
   const tabs = div('sc-tabs')
   tabs.setAttribute('role', 'group')
@@ -248,9 +352,15 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
   const tabButtons = new Map<View, HTMLButtonElement>()
   for (const [view, label] of [['changes', 'Changes'], ['branches', 'Branches'], ['history', 'History'], ['stash', 'Stash']] as const) {
     const item = button(label, () => showView(view))
+    item.prepend(icon(view === 'changes' ? 'file' : view === 'branches' ? 'git-branch' : view === 'history' ? 'history' : 'clipboard-list', 14))
     tabButtons.set(view, item)
     tabs.append(item)
   }
+  const historyFiles = document.createElement('select')
+  historyFiles.className = 'sc-history-files'
+  historyFiles.setAttribute('aria-label', 'Jump to changed file')
+  historyFiles.hidden = true
+  tabs.append(historyFiles)
   const form = div('sc-form')
   const repository = div('sc-note sc-repository')
 
@@ -309,7 +419,35 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
   refFilter.oninput = renderRefs
   refsPanel.append(refScope, refFilter, refRows)
   const body = div('sc-body')
-  body.append(list, stashPanel, refsPanel, diff)
+  const sash = div('sc-sash')
+  sash.hidden = true
+  sash.tabIndex = 0
+  sash.setAttribute('role', 'separator')
+  sash.setAttribute('aria-label', 'Resize Git list and diff')
+  sash.setAttribute('aria-orientation', 'vertical')
+  let splitPercent = 50
+  const setSplit = (value: number) => {
+    splitPercent = Math.max(25, Math.min(75, value))
+    body.style.setProperty('--sc-list-width', `${splitPercent}%`)
+    sash.setAttribute('aria-valuenow', String(Math.round(splitPercent)))
+  }
+  setSplit(splitPercent)
+  sash.addEventListener('pointerdown', (event) => {
+    sash.setPointerCapture(event.pointerId)
+    const move = (e: PointerEvent) => setSplit((e.clientX - body.getBoundingClientRect().left) / body.clientWidth * 100)
+    const stop = () => { sash.removeEventListener('pointermove', move); sash.removeEventListener('pointerup', stop); sash.removeEventListener('pointercancel', stop) }
+    sash.addEventListener('pointermove', move)
+    sash.addEventListener('pointerup', stop)
+    sash.addEventListener('pointercancel', stop)
+  })
+  sash.addEventListener('dblclick', () => setSplit(50))
+  sash.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      setSplit(splitPercent + (event.key === 'ArrowRight' ? 5 : -5))
+    }
+  })
+  body.append(list, stashPanel, refsPanel, sash, diff)
   const conflict = createConflictEditor({
     onClose: () => closeConflict(),
     onResolved: () => { closeConflict(); void reload(true) },
@@ -335,6 +473,7 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
   let status: SourceStatus | null = null
   let generation = 0
   let diffGeneration = 0
+  let diffObserver: IntersectionObserver | null = null
   let busy = false
   let view: View = 'changes'
   let stashQuery = ''
@@ -356,6 +495,8 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     list.hidden = view !== 'changes'
     stashPanel.hidden = view !== 'stash'
     refsPanel.hidden = view !== 'branches' && view !== 'history'
+    historyFiles.hidden = view !== 'history' || diff.hidden || historyFiles.options.length === 0
+    sash.hidden = diff.hidden
     body.classList.toggle('sc-reading', !diff.hidden)
     for (const [key, item] of tabButtons) item.setAttribute('aria-pressed', String(view === key))
   }
@@ -365,6 +506,7 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
       hideDiff()
       return
     }
+    if (next !== view) onNavigate?.(next)
     view = next
     historyRef = ref
     closeConflict()
@@ -405,9 +547,17 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
 
   function renderRefs() {
     refScope.replaceChildren()
-    if (view === 'history' && historyRef) {
-      refScope.append(document.createTextNode(historyRef.replace(/^refs\/(heads|remotes)\//, '')),
-        button('All branches', () => showView('history')))
+    if (view === 'history') {
+      const all = button('All branches', () => showView('history'))
+      all.setAttribute('aria-pressed', String(!historyRef))
+      refScope.append(all)
+      if (status?.branch) {
+        const currentRef = `refs/heads/${status.branch}`
+        const current = button('Current branch', () => showView('history', currentRef), status.branch)
+        current.setAttribute('aria-pressed', String(historyRef === currentRef))
+        refScope.append(current)
+      }
+      if (historyRef && historyRef !== `refs/heads/${status?.branch}`) refScope.append(document.createTextNode(historyRef.replace(/^refs\/(heads|remotes)\//, '')))
     }
     refFilter.placeholder = view === 'branches' ? 'Filter branches' : 'Search hash, message, or author'
     refFilter.setAttribute('aria-label', refFilter.placeholder)
@@ -421,33 +571,75 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     const query = refFilter.value.trim().toLowerCase()
     if (view === 'branches') {
       const all = branches?.branches ?? []
+      if (all.length) {
+        const hint = div('sc-note')
+        hint.textContent = 'Choose a branch to view its commit history.'
+        refRows.append(hint)
+      }
       for (const remote of [false, true]) {
         const group = all.filter((branch) => branch.remote === remote && branch.name.toLowerCase().includes(query))
         if (!group.length) continue
-        const heading = div('sc-group-head')
-        heading.textContent = remote ? 'Remote branches' : 'Local branches'
+        const heading = div('sc-group-head sc-branch-group')
+        heading.append(icon('git-branch', 14), remote ? 'Remote branches' : 'Local branches')
+        const count = document.createElement('span')
+        count.className = 'count'
+        count.textContent = String(group.length)
+        heading.append(count)
         refRows.append(heading)
         for (const branch of group) {
-          const row = div('sc-ref-row')
+          const row = div('sc-ref-row sc-branch-row')
           const current = !remote && branch.name === branches?.current
-          const label = button(branch.name + (current ? ' · current' : ''),
-            () => showView('history', (remote ? 'refs/remotes/' : 'refs/heads/') + branch.name), branch.name, 'sc-path')
-          row.append(label, button('Copy', () => copyValue(branch.name, 'Branch name'), 'Copy branch name'))
+          row.classList.toggle('current', current)
+          const label = button('',
+            () => showView('history', (remote ? 'refs/remotes/' : 'refs/heads/') + branch.name),
+            `View commit history of ${branch.name}`, 'sc-path')
+          const name = document.createElement('span')
+          name.className = 'sc-branch-name'
+          const slash = branch.name.lastIndexOf('/')
+          if (slash >= 0) {
+            const scope = document.createElement('span')
+            scope.className = 'scope'
+            scope.textContent = branch.name.slice(0, slash + 1)
+            name.append(scope)
+          }
+          const leaf = document.createElement('strong')
+          leaf.textContent = branch.name.slice(slash + 1)
+          name.append(leaf)
+          label.append(icon('git-branch', 15), name)
+          if (current) {
+            const badge = document.createElement('span')
+            badge.className = 'sc-branch-current'
+            badge.textContent = 'Current'
+            row.append(label, badge)
+          } else row.append(label)
+          const copy = button('', () => copyValue(branch.name, 'Branch name'), `Copy ${branch.name}`, 'ghost-btn sc-branch-copy')
+          copy.append(icon('copy', 14))
+          row.append(copy)
           refRows.append(row)
         }
       }
-      if (!refRows.childElementCount) {
+      if (!all.length || !refRows.querySelector('.sc-branch-row')) {
+        refRows.replaceChildren()
         note.textContent = query ? 'No matching branches.' : 'No local or remote branches.'
         refRows.append(note)
       }
       return
     }
-    for (const commit of commits?.commits ?? []) {
+    const history = commits?.commits ?? []
+    const graph = graphRows(history)
+    for (const [index, commit] of history.entries()) {
       if (![commit.hash, commit.subject, commit.author, commit.refs].some((field) => field.toLowerCase().includes(query))) continue
-      const row = div('sc-ref-row')
+      const row = div('sc-ref-row sc-history-row')
+      row.append(graphIcon(graph[index]))
       const item = button('', () => void showDiff({ commit: commit.hash }, commit.subject), commit.subject, 'sc-path sc-commit-row')
       const subject = document.createElement('span')
-      subject.textContent = (commit.parents.length > 1 ? '⑂ ' : '') + (commit.subject || '(no subject)')
+      for (const ref of commit.refs.split(', ').map((value) => value.trim()).filter(Boolean)) {
+        const chip = document.createElement('span')
+        chip.className = 'sc-ref-chip'
+        chip.textContent = ref.replace(/^HEAD -> /, '● ')
+        subject.append(chip)
+      }
+      subject.append(document.createTextNode(commit.subject || '(no subject)'))
       const details = document.createElement('span')
       details.className = 'sc-code'
       details.textContent = [commit.hash.slice(0, 8), commit.author, commit.date.slice(0, 10), commit.refs].filter(Boolean).join(' · ')
@@ -458,6 +650,32 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     note.textContent = !refRows.childElementCount ? 'No matching commits.' : ''
     if (commits?.truncated) note.textContent += (note.textContent ? ' ' : '') + 'Showing up to 200 recent commits.'
     if (note.textContent) refRows.append(note)
+  }
+
+  function graphIcon(row: GraphRow): SVGSVGElement {
+    const width = Math.max(24, (row.width + 1) * 14)
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('class', 'sc-graph')
+    svg.setAttribute('width', String(width))
+    svg.setAttribute('height', '38')
+    svg.setAttribute('viewBox', `0 0 ${width} 38`)
+    svg.setAttribute('aria-hidden', 'true')
+    const palette = ['#6295d6', '#b982c9', '#db9a63', '#68a995', '#ba8a6c', '#8f9bd0']
+    for (const line of row.lines) {
+      const path = document.createElementNS(svg.namespaceURI, 'path')
+      const y0 = line.half === 'top' ? 0 : 19
+      const y1 = line.half === 'top' ? 19 : 38
+      path.setAttribute('d', `M ${12 + line.from * 14} ${y0} L ${12 + line.to * 14} ${y1}`)
+      path.setAttribute('stroke', palette[line.color % palette.length])
+      svg.append(path)
+    }
+    const dot = document.createElementNS(svg.namespaceURI, 'circle')
+    dot.setAttribute('cx', String(12 + row.lane * 14))
+    dot.setAttribute('cy', '19')
+    dot.setAttribute('r', '5')
+    dot.setAttribute('fill', palette[row.color % palette.length])
+    svg.append(dot)
+    return svg
   }
 
   function copyValue(text: string, label: string) {
@@ -490,7 +708,8 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     destination.textContent = !state ? '' : !state.branch ? 'Detached HEAD'
       : remote.value ? `${remote.value} / ${(state.pushRef ?? state.branch).replace(/^refs\/heads\//, '')}`
       : state.pushRemote ? `Upstream ${state.pushRemote} has no configured push remote.` : 'No Git remote configured.'
-    push.textContent = state?.pushRemote ? 'Push' : 'Publish branch'
+    push.replaceChildren(state?.pushRemote ? 'Push' : 'Publish branch')
+    push.prepend(icon('arrow-up', 14))
   }
 
   function group(key: string, label: string, count: number, rows: HTMLElement[], actions: HTMLButtonElement[] = [], danger = false) {
@@ -500,6 +719,7 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     const summary = document.createElement('summary')
     summary.className = 'sc-group-head' + (danger ? ' sc-conflict' : '')
     summary.textContent = `${label} (${count})`
+    summary.prepend(icon(danger ? 'triangle-alert' : key === 'staged' ? 'check' : key === 'commits' || key === 'incoming' ? 'history' : 'file-code', 13))
     el.append(summary, ...rows)
     if (actions.length) {
       const heading = div('sc-bulk')
@@ -514,12 +734,19 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
   function fileRow(path: string, oldPath: string | null, side: 'staged' | 'unstaged', code: string, extra: HTMLElement[], danger = false): HTMLElement {
     const row = div('sc-row')
     const label = oldPath ? `${oldPath} → ${path}` : path
-    const file = button(label, () => void showDiff({ path, side }, label))
+    const showFileDiff = () => void showDiff({ path, side }, label)
+    const deleted = code === 'D'
+    const openNativeDiff = () => void orca.plugin.request('lev.editDiff', { rootId: rootId!, path, side })
+      .then(() => { hideDiff(); report('Opened in Orca’s diff editor.') })
+      .catch((error) => { report(errorText(error), true); showFileDiff() })
+    const file = button(label, openNativeDiff, `Open ${side} diff for ${path} in Orca`)
     file.className = 'sc-path'
     const codeEl = document.createElement('span')
-    codeEl.className = 'sc-code' + (danger ? ' danger' : '')
+    codeEl.className = 'sc-code' + (danger ? ' danger' : code === 'A' || code === '?' ? ' added' : code === 'D' ? ' deleted' : ' modified')
     codeEl.textContent = code
-    row.append(file, codeEl, ...extra)
+    row.append(file, codeEl,
+      ...(deleted ? [] : [iconAction('Source', () => { hideDiff(); void openEditor(path) }, `Open ${path} in Orca’s Source editor`)]),
+      iconAction('Panel', showFileDiff, `View ${side} diff in this panel for ${path}`), ...extra)
     return row
   }
 
@@ -548,13 +775,13 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     if (status.changes.some((c) => c.conflict)) {
       const rows = conflicts.map((change) => {
         const row = div('sc-row')
-        const file = button(change.path, () => openConflict(change.path), `Resolve ${change.path}`)
+        const file = button(change.path, () => void openEditor(change.path), `Open ${change.path} in Orca’s editor`)
         file.className = 'sc-path'
         const code = document.createElement('span')
         code.className = 'sc-code danger'
         code.textContent = 'Conflict'
         row.append(file, code,
-          button('Resolve', () => openConflict(change.path), `Open the conflict editor for ${change.path}`),
+          button('Resolve', () => openConflict(change.path), `Choose changes in ${change.path}`),
           button('Ours', () => void run({ kind: 'resolve', path: change.path, side: 'ours' }, 'Kept your version.'), `Keep your whole version of ${change.path}`),
           button('Theirs', () => void run({ kind: 'resolve', path: change.path, side: 'theirs' }, 'Kept their version.'), `Keep their whole version of ${change.path}`))
         return row
@@ -595,7 +822,9 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
   }
 
   function iconAction(label: string, onClick: () => void, title: string): HTMLButtonElement {
-    const action = button(label, onClick, title)
+    const action = button('', onClick, title)
+    action.classList.add('sc-action', label === '⟲' || label === '−' ? 'sc-action-danger' : 'sc-action-positive')
+    action.append(icon(label === '⟲' ? 'refresh-ccw' : label === '−' ? 'x' : 'file-plus', 14))
     action.disabled = busy
     return action
   }
@@ -616,6 +845,8 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
 
   function hideDiff() {
     diffGeneration++
+    diffObserver?.disconnect()
+    diffObserver = null
     diff.hidden = true
     diff.replaceChildren()
     updateView()
@@ -950,32 +1181,111 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
 
   async function showDiff(selection: SourceDiff, label: string) {
     if (!rootId) return
+    diffObserver?.disconnect()
+    diffObserver = null
+    const id = rootId
     const request = ++diffGeneration
-    const content = document.createElement('pre')
+    const content = div('sc-diff-lines')
     content.textContent = 'Loading diff…'
     const heading = div('sc-note')
     heading.textContent = label
     const header: HTMLElement[] = [button('← ' + (view === 'stash' ? 'Stash' : view === 'history' ? 'History' : 'Changes'), hideDiff)]
-    if ('path' in selection) {
+    if ('path' in selection && !('commit' in selection)) {
       const path = selection.path
       header.push(button('✎ Edit file', () => void openEditor(path), `Open ${path} in Orca’s editor`))
     }
+    historyFiles.replaceChildren()
     diff.replaceChildren(...header, heading, content)
     diff.hidden = false
     updateView()
     try {
+      if ('commit' in selection && view === 'history') {
+        const commitHash = selection.commit
+        const { files } = await orca.plugin.request('lev.sourceCommitFiles', { rootId, commit: commitHash }, { timeoutMs: 50_000 })
+        if (request !== diffGeneration) return
+        heading.textContent = `${label} · ${files.length} changed ${files.length === 1 ? 'file' : 'files'}`
+        const sections = files.map((path) => {
+          const section = div('sc-diff-section')
+          const name = div('sc-diff-file')
+          name.textContent = path
+          const body = div('sc-diff-lines')
+          body.textContent = 'Scroll here to load this file…'
+          section.append(name, body)
+          return { path, section, name, body, loading: false }
+        })
+        historyFiles.replaceChildren(...files.map((path, index) => new Option(`${index + 1}/${files.length}  ${path}`, String(index))))
+        content.className = 'sc-diff-all-files'
+        content.replaceChildren(...(sections.length ? sections.map((item) => item.section) : ['This commit has no file changes compared with its first parent.']))
+        updateView()
+        const load = async (index: number) => {
+          const item = sections[index]
+          if (!item || item.loading) return
+          item.loading = true
+          item.body.textContent = 'Loading file diff…'
+          try {
+            const patch = await orca.plugin.request('lev.sourceDiff', { rootId: id, selection: { commit: commitHash, path: item.path } }, { timeoutMs: 50_000 })
+            if (request === diffGeneration) item.body.replaceChildren(renderPatchLines(patch.text, patch.truncated, true))
+          } catch (error) {
+            if (request === diffGeneration) item.body.textContent = errorText(error)
+          }
+        }
+        historyFiles.onchange = () => {
+          const index = Number(historyFiles.value)
+          sections[index]?.name.scrollIntoView({ block: 'start' })
+          void load(index)
+        }
+        const observer = new IntersectionObserver((entries) => {
+          for (const entry of entries) if (entry.isIntersecting) {
+            const index = sections.findIndex((item) => item.section === entry.target)
+            if (index >= 0) { observer.unobserve(entry.target); void load(index) }
+          }
+        }, { root: diff, rootMargin: '120px' })
+        diffObserver = observer
+        sections.forEach((item) => observer.observe(item.section))
+        void load(0)
+        return
+      }
       const result = await orca.plugin.request('lev.sourceDiff', { rootId, selection }, { timeoutMs: 50_000 })
       if (request !== diffGeneration) return
-      const lines = result.text.split('\n')
-      const fragment = document.createDocumentFragment()
-      for (const line of lines.slice(0, 7500)) {
-        const span = document.createElement('span')
-        span.className = line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''
-        span.textContent = line + '\n'
-        fragment.append(span)
+      const files = splitDiffFiles(result.text)
+      let rendered = 0
+      const renderPatch = (patch: string, hideFileMetadata = false) => {
+        const lines = numberDiffLines(patch).filter((line) => !hideFileMetadata || !/^(?:diff --git |index |--- |\+\+\+ )/.test(line.text))
+        const fragment = document.createDocumentFragment()
+        for (const line of lines.slice(0, Math.max(0, 7500 - rendered))) {
+          const row = div('sc-diff-line' + (line.kind === 'add' ? ' add' : line.kind === 'del' ? ' del' : ''))
+          for (const number of [line.oldNo, line.newNo]) {
+            const gutter = document.createElement('span')
+            gutter.className = 'sc-diff-no'
+            gutter.textContent = number === null ? '' : String(number)
+            row.append(gutter)
+          }
+          const code = document.createElement('span')
+          code.className = 'sc-diff-code'
+          code.textContent = line.text
+          row.append(code)
+          fragment.append(row)
+          rendered++
+        }
+        return fragment
       }
-      content.replaceChildren(result.text ? fragment : 'No textual diff.')
-      if (result.truncated || lines.length > 7500) content.append('\nDiff truncated.')
+      if (files.length > 0) {
+        const sections: HTMLElement[] = []
+        for (const [index, file] of files.entries()) {
+          const section = div('sc-diff-section')
+          const fileName = div('sc-diff-file')
+          fileName.textContent = file.path
+          section.append(fileName, renderPatch(file.patch, true))
+          sections.push(section)
+          historyFiles.append(new Option(`${index + 1}/${files.length}  ${file.path}`, String(index)))
+        }
+        historyFiles.onchange = () => sections[Number(historyFiles.value)]?.querySelector('.sc-diff-file')?.scrollIntoView({ block: 'start' })
+        content.replaceChildren(...sections)
+        updateView()
+      } else {
+        content.replaceChildren(result.text ? renderPatch(result.text) : 'No textual diff.')
+      }
+      if (result.truncated || rendered >= 7500) content.append('Diff truncated.')
     } catch (error) {
       if (request === diffGeneration) content.textContent = errorText(error)
     }
@@ -1009,6 +1319,8 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
   return {
     element,
     refresh: refreshView,
+    get currentView() { return view },
+    showTab: (tab: View) => showView(tab),
     get isOpen() { return !element.hidden },
     open(id: string) {
       rootId = id

@@ -1,5 +1,20 @@
 import { assert, test } from 'orca/testing'
-import { commitUrlBase, parseBlame, parseConflicts } from '../../shared/source-control'
+import { commitUrlBase, numberDiffLines, parseBlame, parseConflicts, splitDiffFiles } from '../../shared/source-control'
+
+test('multi-file history diff gives each file its own named patch', () => {
+  const files = splitDiffFiles('commit abc\nmessage\ndiff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -2 +2 @@\n-x\n+y')
+  assert.deepEqual(files.map((file) => file.path), ['docs/a.md', 'src/b.ts'])
+  assert.ok(files[0].patch.includes('+new'))
+  assert.ok(!files[0].patch.includes('src/b.ts'))
+  assert.ok(files[1].patch.includes('+y'))
+})
+
+test('source diff numbers old and new lines separately across files', () => {
+  const lines = numberDiffLines('diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -7,2 +7,3 @@\n context\n-old\n+new\n+extra\ndiff --git a/b b/b\n@@ -2 +4 @@\n-before\n+after')
+  assert.deepEqual(lines.filter((line) => line.kind !== 'meta').map(({ oldNo, newNo }) => [oldNo, newNo]),
+    [[7, 7], [8, null], [null, 8], [null, 9], [2, null], [null, 4]])
+  assert.equal(lines[2].kind, 'meta')
+})
 import { parseCommitList, parseSourceHistory, parseStashList } from './source-control'
 
 const A = 'a'.repeat(40)

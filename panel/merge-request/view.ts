@@ -148,6 +148,8 @@ export interface MrView {
   open(): void
   close(): void
   refresh(): void
+  stepBack(): boolean
+  stepForward(): boolean
   readonly isOpen: boolean
 }
 
@@ -163,7 +165,7 @@ export interface MrHost {
 
 /** Builds the merge request preview: target picker, commit list, file list and one-file diff view. */
 export function createMrView(opts: MrHost): MrView {
-  const back = h('button', { type: 'button', className: 'ghost-btn', title: 'Back to the file list' }, icon('arrow-left', 15), 'Files')
+  const back = h('button', { type: 'button', className: 'ghost-btn', title: 'Back to Git' }, icon('arrow-left', 15), 'Git')
   const refresh = iconButton('refresh-cw', 'Compare again')
 
   // Target branch: a themed, searchable list (the browser's own <select> cannot follow Orca's theme).
@@ -230,6 +232,15 @@ export function createMrView(opts: MrHost): MrView {
   let rowsDrawn = PAGE
   let current: string | null = null
   let selected = -1
+  const fileNavigation: Array<string | null> = [null]
+  let fileNavigationIndex = 0
+  function rememberFileView(next: string | null): void {
+    if (fileNavigation[fileNavigationIndex] === next) return
+    fileNavigation.splice(fileNavigationIndex + 1)
+    fileNavigation.push(next)
+    if (fileNavigation.length > 80) fileNavigation.shift()
+    fileNavigationIndex = fileNavigation.length - 1
+  }
   let chosen: { root: string; target: string; range: MrRange | null } | null = null
   // The branch's commits (newest first) and the run of them being looked at; null = all, combined.
   let commits: MrCommit[] = []
@@ -640,10 +651,11 @@ export function createMrView(opts: MrHost): MrView {
 
   // ---- one file's diff ----
   /** Opens the diff of file `index`, loading it from the worker; an older request is ignored when a newer one started. */
-  async function showDiff(index: number): Promise<void> {
+  async function showDiff(index: number, remember = true): Promise<void> {
     const f = shown[index]
     const id = opts.rootId()
     if (!f || !id || !chosen) return
+    if (remember) rememberFileView(f.path)
     selected = index
     listView.hidden = true
     diffView.hidden = false
@@ -670,7 +682,8 @@ export function createMrView(opts: MrHost): MrView {
   }
 
   /** Leaves the diff and returns to the file list, scrolled to the file just read. */
-  function closeDiff(): void {
+  function closeDiff(remember = true): void {
+    if (remember && !diffView.hidden) rememberFileView(null)
     diffRun++
     diffView.hidden = true
     listView.hidden = false
@@ -726,7 +739,7 @@ export function createMrView(opts: MrHost): MrView {
     fullBtn.setAttribute('aria-pressed', String(fullFile))
     void showDiff(selected)
   })
-  diffBack.addEventListener('click', closeDiff)
+  diffBack.addEventListener('click', () => closeDiff())
   prevBtn.addEventListener('click', () => void showDiff(selected - 1))
   nextBtn.addEventListener('click', () => void showDiff(selected + 1))
   refresh.addEventListener('click', () => {
@@ -750,11 +763,35 @@ export function createMrView(opts: MrHost): MrView {
   return {
     element,
     refresh: () => refresh.click(),
+    stepBack() {
+      if (!isOpen || fileNavigationIndex === 0) return false
+      const target = fileNavigation[--fileNavigationIndex]
+      if (target === null) closeDiff(false)
+      else {
+        const index = shown.findIndex((file) => file.path === target)
+        if (index < 0) closeDiff(false)
+        else void showDiff(index, false)
+      }
+      return true
+    },
+    stepForward() {
+      if (!isOpen || fileNavigationIndex >= fileNavigation.length - 1) return false
+      const target = fileNavigation[++fileNavigationIndex]
+      if (target === null) closeDiff(false)
+      else {
+        const index = shown.findIndex((file) => file.path === target)
+        if (index < 0) closeDiff(false)
+        else void showDiff(index, false)
+      }
+      return true
+    },
     get isOpen() {
       return isOpen
     },
     open() {
       isOpen = true
+      fileNavigation.splice(0, fileNavigation.length, null)
+      fileNavigationIndex = 0
       element.hidden = false
       diffView.hidden = true
       listView.hidden = false

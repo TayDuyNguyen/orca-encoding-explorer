@@ -20,7 +20,7 @@ import { parsePorcelain, type GitStatus } from '../shared/git-status'
 import { fileOp } from './files/file-ops'
 import { searchWorkspaceFiles } from './files/workspace-search'
 import { listBranches, mrCommits, mrDiff, mrSummary, type RunGit } from './git/merge-request'
-import { blameFile, conflictFile, exportStashPatch, lineHistory, repositoryOf, resolveConflictFile, sourceAction, sourceDiff, sourceHistory, sourceStatus } from './git/source-control'
+import { blameFile, conflictFile, exportStashPatch, lineHistory, repositoryOf, resolveConflictFile, sourceAction, sourceCommitFiles, sourceDiff, sourceHistory, sourceStatus } from './git/source-control'
 import { findDefinitions, isIdentifier } from './navigation/definitions'
 
 /** Folders the search scan does not enter (huge, rarely searched); the tree still shows them. */
@@ -724,7 +724,7 @@ async function editFile(
   // A positioned Markdown tab opens in Source, where the file can actually be edited.
   const position = /\.(md|markdown|mdown|mkd|mdx|rmarkdown)$/i.test(relativePath) ? ['--line', '1'] : []
   const reply = await runCli([
-    'file', 'open', '--path', relativePath, '--worktree', workspaceId, '--focus', ...position,
+    'file', 'open', '--path', relativePath, '--worktree', `path:${target.workspace.path}`, '--focus', ...position,
     '--environment', 'local', '--json'
   ]).catch(() => null) as { ok?: boolean; result?: { opened?: boolean }; error?: { code?: string; message?: string } } | null
   if (reply?.ok && reply.result?.opened) return { opened: true }
@@ -796,6 +796,9 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
   )
   orca.panels.handle('lev.sourceDiff', async ({ rootId, selection }) =>
     sourceDiff(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), selection)
+  )
+  orca.panels.handle('lev.sourceCommitFiles', async ({ rootId, commit }) =>
+    sourceCommitFiles(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), commit)
   )
   orca.panels.handle('lev.sourceAction', async ({ rootId, branch, action }) => {
     const repository = await repositoryOf((await focusedRoot(orca, rootId, opened)).path)
@@ -869,6 +872,26 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
     const root = await focusedRoot(orca, rootId, opened)
     if (repositoryRelative === true) return editFile(orca, { ...root, path: await repositoryOf(root.path) }, path, runCli)
     return editFile(orca, root, path, runCli)
+  })
+
+  orca.panels.handle('lev.editDiff', async ({ rootId, path, side }) => {
+    const root = await focusedRoot(orca, rootId, opened)
+    const repository = await repositoryOf(root.path)
+    // Validates the requested path and side against the current Git status, including deleted files.
+    await sourceDiff(repository, { path, side })
+    const file = resolve(repository, path)
+    const { workspaces } = await orca.host.call('workspace.list', {})
+    const target = workspaces
+      .filter((workspace) => workspace.hostId === null || workspace.hostId === 'local')
+      .map((workspace) => ({ workspace, rel: relative(workspace.path, file) }))
+      .filter(({ rel }) => rel !== '' && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
+      .sort((a, b) => b.workspace.path.length - a.workspace.path.length)[0]
+    if (!target) throw refuse('not_permitted', 'Open the repository as a workspace in Orca to view its diff.')
+    const reply = await runCli(['file', 'diff', '--path', target.rel.split(sep).join('/'),
+      '--worktree', `path:${target.workspace.path}`, ...(side === 'staged' ? ['--staged'] : []),
+      '--focus', '--environment', 'local', '--json']) as { ok?: boolean; result?: { opened?: boolean }; error?: { message?: string } }
+    if (!reply?.ok || !reply.result?.opened) throw refuse('failed', reply?.error?.message ?? 'Orca could not open the diff.')
+    return { opened: true as const }
   })
 
   orca.panels.handle('lev.read', async ({ rootId, path, offset }) => {

@@ -338,7 +338,8 @@ export async function sourceDiff(repository: string, selection: SourceDiff) {
   }
   if ('commit' in selection) {
     if (!HASH.test(selection.commit)) throw new Error('Invalid commit.')
-    return git(repository, ['show', ...flags, '--format=fuller', '--first-parent', '--diff-merges=first-parent', selection.commit, '--'], { diff: true })
+    if (selection.path !== undefined) repoFile(repository, selection.path)
+    return git(repository, ['show', ...flags, '--format=fuller', '--first-parent', '--diff-merges=first-parent', selection.commit, '--', ...(selection.path === undefined ? [] : [selection.path])], { diff: true })
   }
   if (selection.side !== 'staged' && selection.side !== 'unstaged') throw new Error('Invalid diff selection.')
   const staged = selection.side === 'staged'
@@ -350,6 +351,19 @@ export async function sourceDiff(repository: string, selection: SourceDiff) {
   }
   const paths = pathsFor(change, staged ? change.index : change.worktree)
   return git(repository, ['diff', ...flags, ...(staged ? ['--cached'] : []), '--', ...paths], { diff: true })
+}
+
+export async function sourceCommitFiles(repository: string, commit: string): Promise<{ files: string[] }> {
+  if (!HASH.test(commit)) throw new Error('Invalid commit.')
+  const parents = (await git(repository, ['rev-list', '-n', '1', '--parents', commit])).text.trim().split(/\s+/)
+  if (parents[0] !== commit) throw new Error('This commit is no longer available.')
+  // A merge is compared with its first parent, like `git show --diff-merges=first-parent` below.
+  const args = parents[1]
+    ? ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', parents[1], commit, '--']
+    : ['diff-tree', '--root', '--no-commit-id', '-r', '--name-only', '-z', commit]
+  const { text, truncated } = await git(repository, args)
+  if (truncated) throw new Error('This commit has too many files to list.')
+  return { files: text.split('\0').filter(Boolean) }
 }
 
 /** Writes a stash's full diff to a `.patch` file at the repository root and returns its path. */

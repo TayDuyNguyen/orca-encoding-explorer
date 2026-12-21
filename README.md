@@ -42,16 +42,22 @@ Captured in Orca with fictional bookstore inventory, Python and CSV files.
 1. Open the **Encoding Explorer** panel (file icon in Orca's right sidebar).
    The **Files**, **Search**, **Git**, and **Prompts** controls follow the Orca theme. The workspace
    toolbar stays available while viewing a file or a Git diff. **Prompts** opens the prompt library.
-2. The panel starts on the **workspace focused in Orca** and follows it. To browse **any local folder**, click **📂** to pick it in the system folder dialog, or type or paste its path in the top box and press Enter (quotes and `file://` links are fine; a path to one file opens that file). `⌂` goes back to following Orca. While typing, a list suggests the folders and files inside (↑/↓, Enter or Tab to pick; a folder goes one level deeper, a file opens).
+2. The panel starts on the **workspace focused in Orca** and follows it. To browse **any local folder**, click **📂** to pick it in the system folder dialog, or type or paste its path in the top box and press Enter (quotes and `file://` links are fine; a path to one file opens that file). `⌂` goes back to following Orca while keeping the current Files, Search, Git, or MR view. While typing, a list suggests the folders and files inside (↑/↓, Enter or Tab to pick; a folder goes one level deeper, a file opens).
 3. Files show as a **folder tree** of the folder in the path box (folders first, file counts and sizes on the right; click or →/← to open and close, ⊟ collapses all; going back from a file reveals it). Type in the filter (name or folder, several words allowed) and click a file. Matching folders are suggested under the filter; picking one narrows the list to it.
    The tree, search results and open file refresh automatically when files on disk change. `← Files` or `Alt+←` goes back; `↻` reads the file again on demand.
 4. **History (one for the whole plugin):** folders you opened appear as chips under the path box, searches you used as chips under the filter; click to reuse, `×` forgets one, **Clear** forgets all. With an empty filter, **Recent files** from every folder are listed first (a file from another folder switches to it). Each chip row scrolls horizontally when it fills up. Use the chevron on **Recent files** to show or hide the list. The plugin keeps up to 10 folders, 10 searches, and 10 files in local storage.
+   **Recent files** starts collapsed when the panel loads; click its heading to expand it. Mouse Back and Forward buttons move through recently opened files, Files, Search, Git, MR, and the Git sub-tabs in the current folder.
 5. **Search** finds decoded text across the indexed workspace, including Shift-JIS and CP932.
+   The recent folder chips remain above Files, Search and Git, so you can switch the selected folder without reopening the file tree.
    Use case, whole-word, regex, path, and detected-encoding filters. Open a result to jump to its line.
    **Quick Open** (`Ctrl/Cmd+P` inside the panel) searches file names and paths. Content search stops at
    200 results and skips binary files and files over 2 MiB.
 6. **Git** includes **Changes**, **Branches**, **History**, **Stash**, and **MR Preview**.
-   Select a branch to view its commit history, or open a commit or stash to read its diff.
+   Select a branch to view its commit graph with branch and tag labels, or open a commit or stash to read its diff. History shows every changed file on one scrollable page; the searchable picker beside History jumps to a file, and patches load as you scroll.
+   In **Changes** and **Staged changes**, click a file name to open Orca's colored diff tab.
+   Use **Source** for the editable file or **Panel** for a numbered patch inside Encoding Explorer.
+   In **Merge conflicts**, click a file name to open it in Orca's editor with its usual syntax colors;
+   use **Resolve** to choose changes one block at a time inside Encoding Explorer.
    **Discard all** confirms the affected unstaged changes, including any untracked files it will delete.
    Staged changes and unresolved merge conflicts are kept.
    Use the star in a file's toolbar to keep it under **Favorites** in Files.
@@ -60,6 +66,7 @@ Captured in Orca with fictional bookstore inventory, Python and CSV files.
 |---|---|
 | Edit the viewed file | Click **Edit in Orca** (pencil next to reload) to bring the file's editor tab into view in the same Orca window. Markdown opens in Source. The file must belong to a local Orca workspace. |
 | Change the display encoding | **Encoding** menu (`Auto (…)` is the detected one) |
+| Find an option in a menu | Open a select menu and type in its search box; Enter chooses the first match, Esc closes it. |
 | Read Markdown | Markdown files up to 1 MiB open in **Preview**. **Find in file** searches and highlights the rendered text in **Preview** or the Markdown syntax and text in **Source**. **Go to line** opens the requested line in Source. Images display their alt text. |
 | View images and binary files | PNG, JPEG, GIF, WebP, BMP, ICO and AVIF open as a picture (recognized from their bytes, so a missing or wrong extension is fine). Click it to switch between fit and actual size; **Hex** shows the bytes. Any other binary file opens as a hex dump (offset, bytes, ASCII), 64 KiB at a time with **Show next**. |
 | Ask AI about code | Select text (or just point at a line), **right-click → Ask AI…**, type the question, Enter. It goes to the **Orca chat** you pick (the open chat of the focused workspace is preselected, sent with `orca agent send`, queued if the chat is busy) or to an AI agent in an Orca terminal, and that workspace or pane is shown. The code goes already decoded, with the file path, lines and encoding. Plain shells are never targeted; with nothing open, Enter copies the prompt |

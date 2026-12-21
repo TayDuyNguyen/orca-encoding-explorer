@@ -49,6 +49,13 @@ style.textContent = `
 :root { color-scheme: dark; }
 html.light { color-scheme: light; }
 html, body { margin: 0; height: 100%; }
+/* One quiet scrollbar style for the explorer, Git, search, dialogs and viewer. */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--orca-muted-foreground, #999) 44%, transparent) transparent; }
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--orca-muted-foreground, #999) 38%, transparent); border: 2px solid transparent; border-radius: 999px; background-clip: padding-box; }
+*::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--orca-muted-foreground, #999) 62%, transparent); border: 2px solid transparent; background-clip: padding-box; }
+*::-webkit-scrollbar-corner { background: transparent; }
 body {
   background: var(--orca-background, #1e1e1e);
   color: var(--orca-foreground, #e6e6e6);
