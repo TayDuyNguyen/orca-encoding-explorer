@@ -50,6 +50,7 @@ export interface SourceCommit {
 export type SourceAction =
   | { kind: 'stage' | 'unstage'; path?: string }
   | { kind: 'discard'; path?: string }
+  | { kind: 'discardAll'; changes: Array<Pick<GitChange, 'path' | 'oldPath' | 'index' | 'worktree'>> }
   | { kind: 'commit'; message: string; amend?: boolean }
   | { kind: 'push'; remote: string; ref: string }
   | { kind: 'fetch'; remote: string }
@@ -65,6 +66,7 @@ export type SourceAction =
 
 export const isStaged = (change: GitChange): boolean => !change.conflict && change.index !== ' '
 export const isUnstaged = (change: GitChange): boolean => change.conflict || change.worktree !== ' '
+export const canDiscard = (change: GitChange): boolean => !change.conflict && isUnstaged(change)
 
 /** One `<<<<<<< / ======= / >>>>>>>` block, with the optional `||||||| base` middle of diff3 style. */
 export interface ConflictHunk {

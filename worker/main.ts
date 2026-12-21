@@ -805,8 +805,8 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
   orca.panels.handle('lev.sourceConflict', async ({ rootId, path }) =>
     conflictFile(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), path)
   )
-  orca.panels.handle('lev.resolveConflict', async ({ rootId, branch, path, content, stage }) =>
-    resolveConflictFile(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), branch, path, content, stage === true)
+  orca.panels.handle('lev.resolveConflict', async ({ rootId, branch, path, content, stage, revision }) =>
+    resolveConflictFile(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), branch, path, content, stage === true, revision)
   )
   orca.panels.handle('lev.exportStash', async ({ rootId, index, hash }) =>
     exportStashPatch(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), index, hash)
@@ -865,9 +865,11 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
     }
   })
 
-  orca.panels.handle('lev.edit', async ({ rootId, path }) =>
-    editFile(orca, await focusedRoot(orca, rootId, opened), path, runCli)
-  )
+  orca.panels.handle('lev.edit', async ({ rootId, path, repositoryRelative }) => {
+    const root = await focusedRoot(orca, rootId, opened)
+    if (repositoryRelative === true) return editFile(orca, { ...root, path: await repositoryOf(root.path) }, path, runCli)
+    return editFile(orca, root, path, runCli)
+  })
 
   orca.panels.handle('lev.read', async ({ rootId, path, offset }) => {
     const root = await focusedRoot(orca, rootId, opened)

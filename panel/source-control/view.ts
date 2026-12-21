@@ -1,5 +1,5 @@
 import '../../shared/protocol'
-import { isStaged, isUnstaged, type GitStash, type SourceAction, type SourceCommit, type SourceDiff, type SourceStatus } from '../../shared/source-control'
+import { canDiscard, isStaged, type GitStash, type SourceAction, type SourceCommit, type SourceDiff, type SourceStatus } from '../../shared/source-control'
 import type { MrBranches } from '../../shared/merge-request'
 import { createConflictEditor } from './conflict'
 import { openSmallDialog } from '../explorer/tree-menu'
@@ -113,6 +113,7 @@ function confirmDialog(title: string, text: string, ok: string): Promise<boolean
     heading.textContent = title
     const body = div('body')
     const message = document.createElement('div')
+    message.style.whiteSpace = 'pre-wrap'
     message.textContent = text
     body.append(message)
     const footer = document.createElement('footer')
@@ -128,7 +129,6 @@ function confirmDialog(title: string, text: string, ok: string): Promise<boolean
     overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) finish(false) })
     dialog.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { e.preventDefault(); finish(false) }
-      else if (e.key === 'Enter') { e.preventDefault(); finish(true) }
     })
     cancelBtn.focus()
   })
@@ -188,10 +188,10 @@ function stashDialog(files: string[], hasStaged: boolean): Promise<StashChoice |
       for (const c of [untracked.input, ignored.input, keep.input]) c.disabled = only
       for (const f of fileInputs) f.disabled = only
       fileBox.style.opacity = only ? '.5' : '1'
+      createBtn.disabled = !only && !fileInputs.some((file) => file.checked)
     }
     stagedOnly.input.disabled = !hasStaged
     stagedOnly.input.onchange = syncDisabled
-    syncDisabled()
 
     const createBtn = button('Create stash', () => {
       const chosen = fileInputs.filter((f) => f.checked).map((f) => f.value)
@@ -204,6 +204,8 @@ function stashDialog(files: string[], hasStaged: boolean): Promise<StashChoice |
         paths: !stagedOnly.input.checked && chosen.length < files.length ? chosen : undefined
       })
     }, 'Create stash', 'sc-primary')
+    for (const file of fileInputs) file.onchange = syncDisabled
+    syncDisabled()
     const cancelBtn = button('Cancel', () => finish(null))
     const dialog = div('dialog name-dialog sc-stash-dialog')
     dialog.setAttribute('role', 'dialog')
@@ -388,7 +390,7 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
         const result = await orca.plugin.request('lev.mrBranches', { rootId })
         if (request === refsGeneration) branches = result
       } else {
-        const result = await orca.plugin.request('lev.sourceHistory', { rootId, ref: historyRef })
+        const result = await orca.plugin.request('lev.sourceHistory', { rootId, ...(historyRef === undefined ? {} : { ref: historyRef }) })
         if (request === refsGeneration) commits = result
       }
     } catch (error) {
@@ -560,13 +562,13 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
       sections.push(group('conflicts', 'Merge conflicts', status.changes.filter((c) => c.conflict).length, rows, [], true))
     }
 
-    const unstaged = status.changes.filter((c) => !c.conflict && isUnstaged(c))
+    const unstaged = status.changes.filter(canDiscard)
     const unstagedRows = unstaged.filter((c) => match(c.path, c.oldPath)).map((change) =>
       fileRow(change.path, change.oldPath, 'unstaged', change.worktree, [
         iconAction('⟲', () => void discard(change.path), `Discard changes in ${change.path}`),
         iconAction('+', () => void run({ kind: 'stage', path: change.path }), `Stage ${change.path}`)
       ]))
-    const discardAll = bulk('⟲ Discard all', () => void discard(), 'Discard all tracked changes', busy || unstaged.length === 0)
+    const discardAll = bulk('⟲ Discard all', () => void discardAllChanges(), 'Discard all unstaged changes', busy || unstaged.length === 0)
     const stageAll = bulk('+ Stage all', () => void run({ kind: 'stage' }), 'Stage all changes', busy || unstaged.length === 0)
     sections.push(group('unstaged', 'Changes', unstaged.length, unstagedRows, [discardAll, stageAll]))
 
@@ -676,7 +678,8 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
       case 'fetch': return 'Fetching…'
       case 'pull': return 'Pulling…'
       case 'commit': return action.amend ? 'Amending the commit…' : 'Creating commit…'
-      case 'discard': return 'Discarding changes…'
+      case 'discard':
+      case 'discardAll': return 'Discarding changes…'
       case 'resolve': return 'Resolving the conflict…'
       case 'stash': return 'Stashing changes…'
       case 'stashApply': return action.pop ? 'Popping the stash…' : 'Applying the stash…'
@@ -873,21 +876,38 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     }
   }
 
-  async function discard(path?: string) {
+  async function discard(path: string) {
     if (!status || busy) return
     const id = rootId
     const { branch } = status
-    const untracked = path ? status.changes.find((c) => c.path === path)?.worktree === '?' : false
+    const untracked = status.changes.some((c) => c.path === path && c.worktree === '?')
     const ok = await confirmDialog(
-      path ? 'Discard changes?' : 'Discard all changes?',
-      path
-        ? untracked
-          ? `"${path}" is not tracked. Discarding deletes the file. This cannot be undone.`
-          : `Changes in "${path}" will be lost. This cannot be undone.`
-        : 'All tracked changes in the working tree will be lost. Untracked files are kept. This cannot be undone.',
-      path ? (untracked ? 'Delete file' : 'Discard') : 'Discard all'
+      'Discard changes?',
+      untracked ? `"${path}" is not tracked. Discarding deletes the file. This cannot be undone.`
+        : `Unstaged changes in "${path}" will be lost. This cannot be undone.`,
+      untracked ? 'Delete file' : 'Discard'
     )
-    if (ok) await run({ kind: 'discard', path }, path ? 'Changes discarded.' : 'All changes discarded.', id, branch)
+    if (ok) await run({ kind: 'discard', path }, 'Changes discarded.', id, branch)
+  }
+
+  async function discardAllChanges() {
+    if (!status || busy) return
+    const id = rootId
+    const { branch } = status
+    const changes = status.changes.filter(canDiscard).map(({ path, oldPath, index, worktree }) => ({ path, oldPath, index, worktree }))
+    if (!changes.length) return
+    const untracked = changes.filter((change) => change.worktree === '?')
+    const trackedCount = changes.length - untracked.length
+    const summary = []
+    if (trackedCount) summary.push(`Restore unstaged changes in ${trackedCount} tracked file${trackedCount === 1 ? '' : 's'}.`)
+    if (untracked.length) {
+      summary.push(`Permanently delete ${untracked.length} untracked file${untracked.length === 1 ? '' : 's'}:`)
+      summary.push(...untracked.slice(0, 5).map(({ path }) => `• ${path}`))
+      if (untracked.length > 5) summary.push(`… and ${untracked.length - 5} more.`)
+    }
+    summary.push('Staged changes and merge conflicts are kept. This cannot be undone.')
+    const ok = await confirmDialog('Discard all unstaged changes?', summary.join('\n'), 'Discard all')
+    if (ok) await run({ kind: 'discardAll', changes }, 'Unstaged changes discarded.', id, branch)
   }
 
   async function dropStash(stash: GitStash) {
@@ -912,7 +932,7 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
         includeIgnored: choice.includeIgnored,
         keepStaged: choice.keepStaged,
         stagedOnly: choice.stagedOnly,
-        paths: choice.paths
+        ...(choice.paths === undefined ? {} : { paths: choice.paths })
       }, 'Changes stashed.', id, branch)
     }
   }
@@ -921,8 +941,8 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
   async function openEditor(path: string) {
     if (!rootId) return
     try {
-      await orca.plugin.request('lev.edit', { rootId, path })
-      report('Opened in Orca’s editor. Save it there, then stage to mark it resolved.')
+      await orca.plugin.request('lev.edit', { rootId, path, repositoryRelative: true })
+      report('Opened in Orca’s editor.')
     } catch (error) {
       report(errorText(error), true)
     }

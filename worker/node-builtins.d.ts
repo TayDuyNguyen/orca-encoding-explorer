@@ -10,5 +10,5 @@ declare module 'node:vm' {
 }
 
 declare module 'node:fs/promises' {
-  export function writeFile(path: string, data: string, options: { flag: 'wx' }): Promise<void>
+  export function writeFile(path: string, data: string | Uint8Array, options: { flag: 'wx'; mode?: number }): Promise<void>
 }

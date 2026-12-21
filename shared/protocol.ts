@@ -86,12 +86,12 @@ declare module 'orca' {
     /** The working-tree text of a conflicted file, with its `<<<<<<<` markers, for the conflict editor. */
     'lev.sourceConflict': {
       input: { rootId: string; path: string }
-      output: { text: string }
+      output: { text: string; revision: string }
     }
     /** Writes the merged content back to a conflicted file, optionally staging it as resolved. */
     'lev.resolveConflict': {
-      input: { rootId: string; branch: string | null; path: string; content: string; stage: boolean }
-      output: { staged: boolean }
+      input: { rootId: string; branch: string | null; path: string; content: string; stage: boolean; revision?: string }
+      output: { staged: boolean; revision: string; stageError?: string }
     }
     /** Writes a stash's diff to a `.patch` file at the repository root; returns the written path. */
     'lev.exportStash': {
@@ -147,7 +147,7 @@ declare module 'orca' {
     }
     /** Opens the viewed file in the native Orca editor. */
     'lev.edit': {
-      input: { rootId: string; path: string }
+      input: { rootId: string; path: string; repositoryRelative?: boolean }
       output: { opened: true }
     }
     /** Where a function, class or constant is declared (text search in files of the same language). */

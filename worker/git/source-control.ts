@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
-import { isAbsolute, relative, resolve as resolvePath } from 'node:path'
-import { commitUrlBase, isStaged, isUnstaged, parseBlame, type BlameLine, type GitChange, type GitStash, type SourceAction, type SourceCommit, type SourceDiff, type SourceStatus } from '../../shared/source-control'
+import { chmod, lstat, mkdtemp, open, realpath, rename, rmdir, stat, unlink, writeFile, type Stats } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
+import { looksBinary } from '../../viewer/binary'
+import { convertText, type TargetId } from '../../viewer/encoding/convert'
+import { decode, detectBom, detectEncoding } from '../../viewer/encoding/encoding'
+import { canDiscard, commitUrlBase, isStaged, isUnstaged, parseBlame, type BlameLine, type GitChange, type GitStash, type SourceAction, type SourceCommit, type SourceDiff, type SourceStatus } from '../../shared/source-control'
 
 const MAX_OUTPUT = 350 * 1024
 const busyRepositories = new Set<string>()
@@ -181,6 +184,36 @@ function pathsFor(change: GitChange, code: string): string[] {
   return code === 'R' && change.oldPath ? [change.path, change.oldPath] : [change.path]
 }
 
+async function gitWithPaths(repository: string, args: string[], paths: string[]): Promise<void> {
+  if (!paths.length) return
+  const input = [...new Set(paths)].join('\0') + '\0'
+  await git(repository, [...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { input })
+}
+
+async function discardChanges(repository: string, changes: GitChange[]): Promise<void> {
+  const tracked = changes.filter((change) => change.worktree !== '?')
+  const untracked = [...new Set(changes.filter((change) => change.worktree === '?').map((change) => change.path))]
+  await gitWithPaths(repository, ['restore', '--worktree'], tracked.flatMap((change) => pathsFor(change, change.worktree)))
+  // git clean does not take pathspecs on stdin. Keep each call under Windows' command-line limit.
+  let batch: string[] = []
+  let length = 0
+  try {
+    for (const path of untracked) {
+      if (batch.length && length + path.length > 12_000) {
+        await git(repository, ['clean', '-q', '-f', '--', ...batch])
+        batch = []
+        length = 0
+      }
+      batch.push(path)
+      length += path.length + 3
+    }
+    if (batch.length) await git(repository, ['clean', '-q', '-f', '--', ...batch])
+  } catch (error) {
+    if (!tracked.length) throw error
+    throw new Error(`Tracked changes were restored. Git could not remove every untracked file: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 /** The absolute path of a repository-relative file, refusing anything that escapes the repository. */
 function repoFile(repository: string, path: unknown): string {
   if (typeof path !== 'string' || !path || path.includes('\0') || isAbsolute(path) || path.split(/[\\/]/).includes('..')) {
@@ -192,32 +225,109 @@ function repoFile(repository: string, path: unknown): string {
   return full
 }
 
-/** The working-tree text of a file that is currently in conflict (so markers are present to resolve). */
-export async function conflictFile(repository: string, path: string): Promise<{ text: string }> {
+const MAX_CONFLICT_BYTES = MAX_OUTPUT * 4
+const conflictRevision = (info: Stats) => `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`
+
+async function readConflict(repository: string, path: string) {
+  const candidate = repoFile(repository, path)
+  if (!(await lstat(candidate)).isFile()) throw new Error('Only regular files can be resolved in the conflict editor.')
+  const file = await realpath(candidate)
+  const local = relative(await realpath(repository), file)
+  if (!local || local.startsWith('..') || isAbsolute(local)) throw new Error('The conflict file is outside the repository.')
+  const handle = await open(file, 'r')
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || info.size > MAX_CONFLICT_BYTES) throw new Error('This file is too large to resolve here. Edit it in Orca instead.')
+    const bytes = new Uint8Array(info.size)
+    let offset = 0
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+      if (bytesRead === 0) break
+      offset += bytesRead
+    }
+    const revision = conflictRevision(info)
+    if (offset !== bytes.length || conflictRevision(await handle.stat()) !== revision) {
+      throw new Error('The conflict file changed while reading. Reopen it and try again.')
+    }
+    if (looksBinary(bytes)) throw new Error('The conflict editor can only resolve text files.')
+    const bom = detectBom(bytes)
+    const { encoding } = detectEncoding(bytes)
+    const { text, invalid } = decode(bytes, encoding)
+    if (invalid) throw new Error('The conflict editor could not decode the file without losing characters. Edit it in Orca instead.')
+    const target: TargetId = bom?.encoding === 'utf-8' ? 'utf-8-bom' : encoding
+    return { file, text, revision, target, mode: info.mode, hasBom: Boolean(bom) }
+  } finally {
+    await handle.close()
+  }
+}
+
+/** The working-tree text and revision displayed by the conflict editor. */
+export async function conflictFile(repository: string, path: string): Promise<{ text: string; revision: string }> {
   const { changes } = await readStatus(repository)
   if (!changes.some((change) => change.path === path && change.conflict)) {
     throw new Error('This file is no longer in conflict. Refresh and try again.')
   }
-  const text = await readFile(repoFile(repository, path), 'utf8')
-  if (text.length > MAX_OUTPUT * 4) throw new Error('This file is too large to resolve here. Edit it in Orca instead.')
-  return { text }
+  const { text, revision } = await readConflict(repository, path)
+  if (new TextEncoder().encode(JSON.stringify(text)).length > 900 * 1024) {
+    throw new Error('This file is too large to resolve here. Edit it in Orca instead.')
+  }
+  return { text, revision }
 }
 
 /**
  * Writes the merged content back to a conflicted file. With `stage`, the file is added so Git marks
  * it resolved; the caller passes the content it built from the user's per-hunk choices.
  */
-export async function resolveConflictFile(repository: string, branch: string | null, path: string, content: unknown, stage: boolean): Promise<{ staged: boolean }> {
+export async function resolveConflictFile(
+  repository: string, branch: string | null, path: string, content: unknown, stage: boolean, revision?: string
+): Promise<{ staged: boolean; revision: string; stageError?: string }> {
   if (typeof content !== 'string') throw new Error('Nothing to save.')
-  if (content.length > MAX_OUTPUT * 4) throw new Error('The resolved file is too large to save here.')
-  const { changes } = await readStatus(repository)
-  if (!changes.some((change) => change.path === path && change.conflict)) {
-    throw new Error('This file is no longer in conflict. Refresh and try again.')
-  }
+  if (content.length > MAX_CONFLICT_BYTES) throw new Error('The resolved file is too large to save here.')
   if (stage && /^(?:<{7}|>{7})(?: |$)/m.test(content)) throw new Error('Resolve every conflict block before staging.')
-  await writeFile(repoFile(repository, path), content)
-  if (stage) await sourceAction(repository, branch, { kind: 'stage', path })
-  return { staged: stage }
+  if (busyRepositories.has(repository)) throw new Error('Another Git action is running in this repository.')
+  busyRepositories.add(repository)
+  try {
+    const current = await readStatus(repository)
+    if (current.branch !== branch) throw new Error('The checked-out branch changed. Refresh and try again.')
+    if (!current.changes.some((change) => change.path === path && change.conflict)) {
+      throw new Error('This file is no longer in conflict. Refresh and try again.')
+    }
+    const original = await readConflict(repository, path)
+    if (revision !== undefined && revision !== original.revision) {
+      throw new Error('The conflict file changed on disk. Reopen it before saving.')
+    }
+    const converted = convertText(content, original.target)
+    if (converted.unmappableTotal || !converted.roundTrip) {
+      throw new Error('The original encoding cannot represent the resolved text. Review the edited lines before saving.')
+    }
+    const bom = original.hasBom ? null : detectBom(converted.bytes)
+    const bytes = bom && /^utf-(16|32)/.test(original.target) ? converted.bytes.subarray(bom.length) : converted.bytes
+    if (bytes.length > MAX_CONFLICT_BYTES) throw new Error('The resolved file is too large to save here.')
+    const temporary = await mkdtemp(join(dirname(original.file), '.lev-conflict-'))
+    const replacement = join(temporary, 'resolved')
+    try {
+      await writeFile(replacement, bytes, { flag: 'wx', mode: original.mode })
+      if (process.platform !== 'win32') await chmod(replacement, original.mode & 0o777)
+      if (conflictRevision(await lstat(original.file)) !== original.revision) {
+        throw new Error('The conflict file changed on disk. Reopen it before saving.')
+      }
+      await rename(replacement, original.file)
+    } finally {
+      await unlink(replacement).catch(() => undefined)
+      await rmdir(temporary).catch(() => undefined)
+    }
+    const nextRevision = conflictRevision(await stat(original.file))
+    if (stage) {
+      try {
+        await gitWithPaths(repository, ['add'], [path])
+      } catch (error) {
+        return { staged: false, revision: nextRevision, stageError: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    return { staged: stage, revision: nextRevision }
+  } finally {
+    busyRepositories.delete(repository)
+  }
 }
 
 export async function sourceDiff(repository: string, selection: SourceDiff) {
@@ -309,26 +419,38 @@ export async function sourceAction(repository: string, branch: string | null, ac
       case 'stage':
       case 'unstage': {
         const stage = action.kind === 'stage'
-        let paths = ['.']
+        const eligible = state.changes.filter(stage ? canDiscard : isStaged)
+        let entries = eligible
         if (action.path !== undefined) {
           const entry = state.changes.find((change) => change.path === action.path && (stage ? isUnstaged(change) : isStaged(change)))
           if (!entry) throw new Error('This change is no longer in the list. Refresh and try again.')
-          paths = pathsFor(entry, stage ? entry.worktree : entry.index)
+          entries = [entry]
         }
         const args = stage ? ['add', '-A'] : state.unborn ? ['rm', '-r', '--cached', '-f', '--ignore-unmatch'] : ['restore', '--staged']
-        await git(repository, [...args, '--', ...paths])
+        await gitWithPaths(repository, args, entries.flatMap((entry) => pathsFor(entry, stage ? entry.worktree : entry.index)))
         break
       }
       case 'discard': {
         if (action.path === undefined) {
-          // Every tracked change in the working tree, back to the index. Untracked files are left alone.
-          await git(repository, ['restore', '--worktree', '--', '.'])
+          await discardChanges(repository, state.changes.filter((change) => canDiscard(change) && change.worktree !== '?'))
           break
         }
-        const entry = state.changes.find((change) => change.path === action.path && isUnstaged(change) && !change.conflict)
+        const entry = state.changes.find((change) => change.path === action.path && canDiscard(change))
         if (!entry) throw new Error('This change is no longer in the list. Refresh and try again.')
-        if (entry.worktree === '?') await git(repository, ['clean', '-f', '--', entry.path])
-        else await git(repository, ['restore', '--worktree', '--', ...pathsFor(entry, entry.worktree)])
+        await discardChanges(repository, [entry])
+        break
+      }
+      case 'discardAll': {
+        if (!Array.isArray(action.changes) || !action.changes.length) throw new Error('Choose changes to discard.')
+        const current = new Map(state.changes.filter(canDiscard).map((change) => [change.path, change]))
+        const selected = action.changes.map((approved) => {
+          const entry = current.get(approved?.path)
+          if (!entry || entry.worktree !== approved.worktree || entry.index !== approved.index || entry.oldPath !== approved.oldPath) {
+            throw new Error('The changes no longer match the confirmation. Refresh and review them again.')
+          }
+          return entry
+        })
+        await discardChanges(repository, selected)
         break
       }
       case 'resolve': {
@@ -387,7 +509,8 @@ export async function sourceAction(repository: string, branch: string | null, ac
               ...(action.keepStaged ? ['--keep-index'] : [])
             ]
         const paths: string[] = []
-        if (!action.stagedOnly && Array.isArray(action.paths) && action.paths.length) {
+        if (!action.stagedOnly && action.paths !== undefined) {
+          if (!Array.isArray(action.paths) || !action.paths.length) throw new Error('Select at least one file to stash.')
           const known = new Set(state.changes.map((c) => c.path))
           for (const p of action.paths) {
             if (typeof p !== 'string' || !known.has(p)) throw new Error('A selected file is no longer in the list. Refresh and try again.')
@@ -443,13 +566,15 @@ export async function sourceAction(repository: string, branch: string | null, ac
         break
       }
       case 'abort': {
-        // Abort whichever operation left the conflict: a merge, a rebase, or a cherry-pick.
-        const inMerge = (await git(repository, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], { allowOne: true })).text.trim()
-        const inRebase = (await git(repository, ['rev-parse', '--verify', '--quiet', 'REBASE_HEAD'], { allowOne: true })).text.trim()
-        if (inMerge) await git(repository, ['merge', '--abort'], { timeout: 60_000 })
-        else if (inRebase) await git(repository, ['rebase', '--abort'], { timeout: 60_000 })
-        else await git(repository, ['cherry-pick', '--abort'], { timeout: 60_000 })
-        break
+        const operations = [['REBASE_HEAD', 'rebase'], ['MERGE_HEAD', 'merge'], ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert']]
+        for (const [head, operation] of operations) {
+          const result = await git(repository, ['rev-parse', '--verify', '--quiet', head], { allowOne: true })
+          if (result.text.trim()) {
+            await git(repository, [operation, '--abort'], { timeout: 60_000 })
+            return
+          }
+        }
+        throw new Error('No merge, rebase, cherry-pick, or revert is in progress to abort.')
       }
       default:
         throw new Error('Unknown Git action.')

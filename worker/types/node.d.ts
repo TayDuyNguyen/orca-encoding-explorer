@@ -2,7 +2,7 @@
 // an npm install. Orca runs the worker in Node, where these modules exist.
 declare module 'node:fs/promises' {
   export type Dirent = { name: string; isDirectory(): boolean; isFile(): boolean }
-  export type Stats = { size: number; mtimeMs: number; ctimeMs: number; ino: number; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }
+  export type Stats = { size: number; mode: number; mtimeMs: number; ctimeMs: number; ino: number; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }
   export type FileHandle = {
     stat(): Promise<Stats>
     read(buffer: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesRead: number }>
@@ -13,6 +13,7 @@ declare module 'node:fs/promises' {
   export function readFile(path: string, encoding: 'utf8'): Promise<string>
   export function stat(path: string): Promise<Stats>
   export function realpath(path: string): Promise<string>
+  export function chmod(path: string, mode: number): Promise<void>
   export function open(path: string, flags: 'r' | 'wx'): Promise<FileHandle>
   export function lstat(path: string): Promise<Stats>
   export function rename(from: string, to: string): Promise<void>

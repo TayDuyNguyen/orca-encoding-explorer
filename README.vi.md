@@ -51,7 +51,9 @@ luôn hiện. **Home** quay về workspace đang focus, còn **Prompts** mở th
    **Quick Open** (`Ctrl/Cmd+P` trong panel) tìm theo tên hoặc đường dẫn. Tìm nội dung trả tối đa 200
    kết quả, bỏ qua file nhị phân và file trên 2 MiB.
 9. **Git** có **Changes**, **Branches**, **History**, **Stash** và **MR Preview**. Bấm tên nhánh để
-   xem lịch sử commit, hoặc chọn commit hay stash để xem diff. Bấm ngôi sao trong trình xem tệp để
+   xem lịch sử commit, hoặc chọn commit hay stash để xem diff. **Discard all** yêu cầu xác nhận các
+   thay đổi chưa stage và liệt kê tệp untracked sẽ bị xóa. Thay đổi đã stage và xung đột chưa xử lý
+   được giữ lại. Bấm ngôi sao trong trình xem tệp để
    lưu file vào **Favorites**.
 
 **Vì sao là panel mà không phải custom editor?** Orca 1.4.304 chỉ đưa raw bytes cho custom editor (`contentKind: "bytes"`) khi file bị coi là **nhị phân**; file `.frm` Shift-JIS bị coi là text và đọc theo UTF-8. Vì vậy panel dùng **worker** (Node) đọc raw bytes bằng `fs`.

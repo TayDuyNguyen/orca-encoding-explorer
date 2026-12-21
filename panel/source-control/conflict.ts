@@ -1,5 +1,6 @@
 import '../../shared/protocol'
 import { parseConflicts, type ConflictHunk, type ConflictPart } from '../../shared/source-control'
+import { openSmallDialog } from '../explorer/tree-menu'
 
 const style = document.createElement('style')
 style.textContent = `
@@ -117,6 +118,9 @@ export function createConflictEditor(opts: {
   let parts: ConflictPart[] = []
   let total = 0
   let busy = false
+  let revision: string | null = null
+  let generation = 0
+  let activeHunk = -1
   const choices = new Map<number, { choice: Choice; manual?: string[] }>()
   const cards: HTMLElement[] = []
   const errorText = (e: unknown) => (e && typeof e === 'object' && 'message' in e ? String((e as { message: unknown }).message) : String(e))
@@ -166,12 +170,14 @@ export function createConflictEditor(opts: {
   const resolvedCount = () => [...Array(total).keys()].filter((i) => choices.has(i)).length
 
   function choose(idx: number, choice: Choice, manual?: string[]) {
+    activeHunk = idx
     choices.set(idx, { choice, manual })
     renderCard(idx)
     updateHead()
   }
 
   function undo(idx: number) {
+    activeHunk = idx
     choices.delete(idx)
     renderCard(idx)
     updateHead()
@@ -180,9 +186,11 @@ export function createConflictEditor(opts: {
   function updateHead() {
     const done = resolvedCount()
     count.textContent = `${done} / ${total} resolved`
-    completeBtn.disabled = busy || done !== total || total === 0
-    saveBtn.disabled = busy
-    for (const b of [prevBtn, nextBtn, allCur, allInc, abortBtn, openBtn]) b.disabled = busy
+    completeBtn.disabled = busy || revision === null || done !== total
+    saveBtn.disabled = busy || revision === null
+    prevBtn.disabled = nextBtn.disabled = busy || total < 2
+    allCur.disabled = allInc.disabled = busy || total === 0
+    abortBtn.disabled = openBtn.disabled = busy
   }
 
   function renderCard(idx: number) {
@@ -300,48 +308,70 @@ export function createConflictEditor(opts: {
   }
 
   function scrollTo(idx: number) {
+    activeHunk = idx
     cards[idx]?.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }
 
   function step(dir: 1 | -1) {
     if (!total) return
-    const order = dir === 1 ? [...Array(total).keys()] : [...Array(total).keys()].reverse()
-    const next = order.find((i) => !choices.has(i)) ?? order[0]
+    const next = activeHunk < 0 ? (dir === 1 ? 0 : total - 1) : (activeHunk + dir + total) % total
     scrollTo(next)
   }
 
   async function save(stage: boolean) {
-    if (!rootId || busy) return
+    if (!rootId || busy || revision === null) return
+    const active = generation
     const content = build(stage)
     if (content === null) { report('Resolve every conflict block first.', true); return }
     busy = true
     updateHead()
     report(stage ? 'Saving and staging…' : 'Saving…')
     try {
-      await orca.plugin.request('lev.resolveConflict', { rootId, branch, path, content, stage }, { timeoutMs: 60_000 })
-      report(stage ? 'Resolved and staged.' : 'Saved to the file.')
-      if (stage) { opts.onResolved(); return }
+      const result = await orca.plugin.request('lev.resolveConflict', { rootId, branch, path, content, stage, revision }, { timeoutMs: 60_000 })
+      if (active !== generation) return
+      revision = result.revision
+      if (result.stageError) { report(`Saved to the file. Git could not stage it: ${result.stageError}`, true); return }
+      report(result.staged ? 'Resolved and staged.' : 'Saved to the file.')
+      if (result.staged) opts.onResolved()
     } catch (e) {
-      report(errorText(e), true)
+      if (active === generation) report(errorText(e), true)
     } finally {
-      busy = false
-      updateHead()
+      if (active === generation) {
+        busy = false
+        updateHead()
+      }
     }
   }
 
   async function abort() {
     if (!rootId || busy) return
-    busy = true
-    updateHead()
-    report('Aborting…')
-    try {
-      await orca.plugin.request('lev.sourceAction', { rootId, branch, action: { kind: 'abort' } }, { timeoutMs: 60_000 })
-      opts.onResolved()
-    } catch (e) {
-      report(errorText(e), true)
-      busy = false
-      updateHead()
-    }
+    const active = generation
+    const id = rootId
+    const checkedOut = branch
+    await openSmallDialog({
+      title: 'Abort the Git operation?',
+      mark: 'git-branch',
+      danger: true,
+      text: 'Git will abort the current merge, rebase, cherry-pick, or revert. Your conflict resolutions may be lost.',
+      ok: 'Abort operation',
+      run: async () => {
+        if (active !== generation || busy) return 'The conflict view changed. Reopen it before aborting.'
+        busy = true
+        updateHead()
+        try {
+          await orca.plugin.request('lev.sourceAction', { rootId: id, branch: checkedOut, action: { kind: 'abort' } }, { timeoutMs: 60_000 })
+          if (active === generation) opts.onResolved()
+          return null
+        } catch (error) {
+          return errorText(error)
+        } finally {
+          if (active === generation) {
+            busy = false
+            updateHead()
+          }
+        }
+      }
+    })
   }
 
   const prevBtn = btn('↑ Prev', () => step(-1), 'Previous conflict')
@@ -349,7 +379,7 @@ export function createConflictEditor(opts: {
   const allCur = btn('All current', () => { for (let i = 0; i < total; i++) choose(i, 'current') }, 'Accept all current changes')
   const allInc = btn('All incoming', () => { for (let i = 0; i < total; i++) choose(i, 'incoming') }, 'Accept all incoming changes')
   const openBtn = btn('Open in Orca', () => opts.openExternal(path), 'Edit the file in Orca’s native editor')
-  const abortBtn = btn('Abort', () => void abort(), 'Abort the merge/rebase', 'danger')
+  const abortBtn = btn('Abort', () => void abort(), 'Abort the current Git operation', 'danger')
   const saveBtn = btn('Save', () => void save(false), 'Save progress to the file without staging')
   const completeBtn = btn('Complete (save & stage)', () => void save(true), 'Save and mark the file resolved', 'primary')
   toolbar.append(prevBtn, nextBtn, allCur, allInc, openBtn, abortBtn, saveBtn, completeBtn)
@@ -358,28 +388,49 @@ export function createConflictEditor(opts: {
     element,
     get isOpen() { return !element.hidden },
     async open(id: string, currentBranch: string | null, file: string) {
+      const active = ++generation
       rootId = id
       branch = currentBranch
       path = file
       choices.clear()
+      total = 0
+      parts = []
+      busy = true
+      revision = null
+      activeHunk = -1
       title.textContent = `Resolve: ${file}`
       title.title = file
       element.hidden = false
       body.replaceChildren(pre(['Loading conflict…'], 'sc-cf-ctx'))
       report('')
+      updateHead()
       try {
-        const { text } = await orca.plugin.request('lev.sourceConflict', { rootId: id, path: file }, { timeoutMs: 50_000 })
+        const result = await orca.plugin.request('lev.sourceConflict', { rootId: id, path: file }, { timeoutMs: 50_000 })
+        if (active !== generation) return
+        const { text } = result
+        revision = result.revision
         const parsed = parseConflicts(text)
         parts = parsed.parts
         eol = parsed.eol
         total = parsed.count
+        activeHunk = total ? 0 : -1
         renderAll()
       } catch (e) {
-        report(errorText(e), true)
-        body.replaceChildren()
+        if (active === generation) {
+          report(errorText(e), true)
+          body.replaceChildren()
+        }
+      } finally {
+        if (active === generation) {
+          busy = false
+          updateHead()
+        }
       }
     },
     close() {
+      generation++
+      busy = false
+      revision = null
       rootId = null
       element.hidden = true
       body.replaceChildren()

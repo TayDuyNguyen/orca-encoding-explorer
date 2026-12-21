@@ -52,6 +52,8 @@ Captured in Orca with fictional bookstore inventory, Python and CSV files.
    200 results and skips binary files and files over 2 MiB.
 6. **Git** includes **Changes**, **Branches**, **History**, **Stash**, and **MR Preview**.
    Select a branch to view its commit history, or open a commit or stash to read its diff.
+   **Discard all** confirms the affected unstaged changes, including any untracked files it will delete.
+   Staged changes and unresolved merge conflicts are kept.
    Use the star in a file's toolbar to keep it under **Favorites** in Files.
 
 | Action | How |

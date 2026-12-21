@@ -1014,7 +1014,7 @@ async function copyLabelled(text: string, what: string): Promise<void> {
 /** Run a file operation in the host for the open folder; returns the resulting path, if any. */
 async function runFs(op: FsOp, path: string, name?: string): Promise<string | null> {
   if (!rootId) throw new Error('No folder is open.')
-  const { path: result } = await orca.plugin.request('lev.fs', { rootId, op, path, name })
+  const { path: result } = await orca.plugin.request('lev.fs', { rootId, op, path, ...(name === undefined ? {} : { name }) })
   return result
 }
 
