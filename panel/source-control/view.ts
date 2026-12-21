@@ -1,5 +1,8 @@
 import '../../shared/protocol'
-import { isStaged, isUnstaged, type SourceAction, type SourceDiff, type SourceStatus } from '../../shared/source-control'
+import { isStaged, isUnstaged, type GitStash, type SourceAction, type SourceCommit, type SourceDiff, type SourceStatus } from '../../shared/source-control'
+import type { MrBranches } from '../../shared/merge-request'
+import { createConflictEditor } from './conflict'
+import { openSmallDialog } from '../explorer/tree-menu'
 
 const style = document.createElement('style')
 style.textContent = `
@@ -8,37 +11,82 @@ style.textContent = `
 .sc-head, .sc-actions, .sc-group-head, .sc-row { display: flex; align-items: center; gap: 6px; }
 .sc-head, .sc-form { padding: 8px; border-bottom: 1px solid var(--orca-border, #333); }
 .sc-head { background: var(--orca-card, #252526); }
+.sc-tabs { display: flex; flex-wrap: wrap; gap: 3px; padding: 4px 8px; border-bottom: 1px solid var(--orca-border, #333); }
+.sc-tabs [aria-pressed="true"] { background: var(--orca-accent, #36363a); color: var(--orca-accent-foreground, inherit); }
+.sc-body { display: flex; flex: 1; min-height: 0; }
+.sc-body > * { min-width: 0; }
+.sc-status { padding: 5px 9px; }
+.sc-status:empty { display: none; }
+.sc-ref-row { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.sc-ref-row .sc-path { flex: 1; }
+.sc-commit-row { display: grid; width: 100%; gap: 2px; }
+.sc-commit-row > span { overflow: hidden; text-overflow: ellipsis; }
+.sc-stash-section .acts { display: flex; flex-wrap: wrap; gap: 4px; }
+@media (max-width: 699px) { .sc-body.sc-reading > .sc-list { display: none; } }
+@media (min-width: 700px) {
+  .sc-body.sc-reading > .sc-list { flex: 0 0 clamp(220px, 31%, 330px); border-right: 1px solid var(--orca-border, #333); }
+}
 .sc-head strong, .sc-path, .sc-group-head summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-form { display: grid; gap: 8px; }
 .sc-actions { flex-wrap: wrap; }
+.sc-remote-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sc-amend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--orca-muted-foreground, #aaa); }
+.sc-amend input { width: auto; }
 .sc textarea { width: 100%; box-sizing: border-box; min-height: 60px; resize: vertical; }
 .sc textarea, .sc input, .sc select { color: inherit; background: var(--orca-background, #202020); border: 1px solid var(--orca-border, #444); border-radius: 5px; padding: 5px; }
 .sc button:disabled { opacity: .5; cursor: default; }
+.sc-primary { background: var(--orca-primary, #0e639c); border-color: transparent; color: #fff; }
 .sc-list { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px 12px; }
-.sc-list input { width: 100%; box-sizing: border-box; margin: 4px 0; }
+.sc-filter { position: relative; }
+.sc-filter input { width: 100%; box-sizing: border-box; margin: 4px 0; padding-right: 26px; }
+.sc-filter > button { position: absolute; top: 4px; right: 2px; bottom: 4px; }
 .sc-group-head { justify-content: space-between; padding: 5px 0; font-size: 12px; font-weight: 600; }
 .sc-group-head summary, summary.sc-group-head { display: list-item; cursor: pointer; }
+.sc-conflict summary { color: var(--orca-destructive, #f66); }
 .sc-bulk { position: relative; }
-.sc-bulk summary { padding-right: 104px; }
-.sc-bulk > button { position: absolute; top: 0; right: 0; }
+.sc-bulk summary { padding-right: 160px; }
+.sc-bulk-actions { position: absolute; top: 0; right: 0; display: flex; gap: 4px; }
 .sc-repository { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-row { min-height: 27px; }
+.sc-row .sc-stash { flex: 1; min-width: 0; display: grid; }
+.sc-row .sc-stash b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-path { background: none; border: 0; color: inherit; cursor: pointer; text-align: left; padding: 4px; border-radius: 4px; }
 .sc-path:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .sc-code, .sc-note { color: var(--orca-muted-foreground, #aaa); font-size: 11px; }
+.sc-code.danger { color: var(--orca-destructive, #f66); }
 .sc-note { overflow-wrap: anywhere; white-space: pre-wrap; }
 .sc [role="alert"] { color: var(--orca-destructive, #f66); }
 .sc-diff { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
 .sc-diff pre { margin: 8px 0; font: 12px/1.5 var(--orca-font-mono, Consolas, monospace); }
 .sc-diff .add { background: color-mix(in srgb, #2f9e44 18%, transparent); }
 .sc-diff .del { background: color-mix(in srgb, #e03131 18%, transparent); }
+.sc-stash-dialog label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.sc-stash-dialog label input { width: auto; }
+.sc-stash-dialog .sc-stash-opts { display: grid; gap: 6px; margin-top: 8px; }
+.sc-menu-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.sc-menu-head strong { flex: 1; font-size: 12px; min-width: 0; }
+.sc-menu-empty { color: var(--orca-muted-foreground, #aaa); font-size: 12px; padding: 10px 4px; }
+.sc-stash-item { display: grid; gap: 4px; padding: 7px 4px; border-top: 1px solid var(--orca-border, #3a3a3a); }
+.sc-stash-item .msg { min-width: 0; }
+.sc-stash-item .msg b { font-weight: 500; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-stash-item .acts { display: flex; gap: 4px; flex-wrap: wrap; }
+.sc-stash-files { max-height: 160px; overflow: auto; display: grid; gap: 2px; margin-top: 6px; padding: 4px;
+  border: 1px solid var(--orca-border, #444); border-radius: 6px; }
+.sc-stash-files label { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0;
+  font-family: var(--orca-font-mono, Consolas, monospace); }
+.sc-stash-files label span, .sc-stash-files label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-stash-search { width: 100%; box-sizing: border-box; margin: 2px 0 6px; }
+.sc-ctx { display: contents; }
+.sc-ctx-items { flex: 1 0 100%; display: grid; gap: 2px; padding: 4px;
+  background: var(--orca-card, #2a2a2e); border: 1px solid var(--orca-border, #444); border-radius: 6px; }
+.sc-ctx-items button { text-align: left; width: 100%; }
 `
 document.head.append(style)
 
-function button(label: string, run: () => void, title = label): HTMLButtonElement {
+function button(label: string, run: () => void, title = label, className = 'ghost-btn'): HTMLButtonElement {
   const el = document.createElement('button')
   el.type = 'button'
-  el.className = 'ghost-btn'
+  el.className = className
   el.textContent = label
   el.title = title
   el.setAttribute('aria-label', title)
@@ -52,86 +100,437 @@ function div(className: string): HTMLDivElement {
   return el
 }
 
+/** A small confirm-or-cancel overlay; resolves true when the user confirms. */
+function confirmDialog(title: string, text: string, ok: string): Promise<boolean> {
+  return new Promise((done) => {
+    const okBtn = button(ok, () => finish(true), ok, 'danger-btn')
+    const cancelBtn = button('Cancel', () => finish(false))
+    const dialog = div('dialog name-dialog')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.setAttribute('aria-label', title)
+    const heading = document.createElement('h2')
+    heading.textContent = title
+    const body = div('body')
+    const message = document.createElement('div')
+    message.textContent = text
+    body.append(message)
+    const footer = document.createElement('footer')
+    footer.append(cancelBtn, okBtn)
+    dialog.append(heading, body, footer)
+    const overlay = div('overlay')
+    overlay.append(dialog)
+    document.body.append(overlay)
+    function finish(result: boolean) {
+      overlay.remove()
+      done(result)
+    }
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) finish(false) })
+    dialog.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); finish(false) }
+      else if (e.key === 'Enter') { e.preventDefault(); finish(true) }
+    })
+    cancelBtn.focus()
+  })
+}
+
+type StashChoice = {
+  message: string
+  includeUntracked: boolean
+  includeIgnored: boolean
+  keepStaged: boolean
+  stagedOnly: boolean
+  /** Undefined = all changes; a list = only these files. */
+  paths?: string[]
+}
+
+/** The "Create stash" popup: message, scope options and an optional file selection. */
+function stashDialog(files: string[], hasStaged: boolean): Promise<StashChoice | null> {
+  return new Promise((done) => {
+    const message = document.createElement('input')
+    message.type = 'text'
+    message.placeholder = 'Stash message (optional)'
+    message.setAttribute('aria-label', 'Stash message')
+
+    const checkbox = (labelText: string, checked = false) => {
+      const input = document.createElement('input')
+      input.type = 'checkbox'
+      input.checked = checked
+      const label = document.createElement('label')
+      label.append(input, document.createTextNode(labelText))
+      return { input, label }
+    }
+    const untracked = checkbox('Include untracked files', true)
+    const ignored = checkbox('Include ignored files')
+    const keep = checkbox('Keep staged changes')
+    const stagedOnly = checkbox('Only staged changes')
+    const opts = div('sc-stash-opts')
+    opts.append(untracked.label, ignored.label, keep.label, stagedOnly.label)
+
+    // The file picker: all selected means "all changes"; unchecking some stashes only the rest.
+    const fileBox = div('sc-stash-files')
+    const fileInputs = files.map((path) => {
+      const input = document.createElement('input')
+      input.type = 'checkbox'
+      input.checked = true
+      input.value = path
+      const label = document.createElement('label')
+      label.append(input, document.createTextNode(path))
+      label.title = path
+      fileBox.append(label)
+      return input
+    })
+    const filesTitle = div('sc-code')
+    filesTitle.textContent = `Files (${files.length})`
+
+    const syncDisabled = () => {
+      const only = stagedOnly.input.checked
+      for (const c of [untracked.input, ignored.input, keep.input]) c.disabled = only
+      for (const f of fileInputs) f.disabled = only
+      fileBox.style.opacity = only ? '.5' : '1'
+    }
+    stagedOnly.input.disabled = !hasStaged
+    stagedOnly.input.onchange = syncDisabled
+    syncDisabled()
+
+    const createBtn = button('Create stash', () => {
+      const chosen = fileInputs.filter((f) => f.checked).map((f) => f.value)
+      finish({
+        message: message.value.trim(),
+        includeUntracked: untracked.input.checked,
+        includeIgnored: ignored.input.checked,
+        keepStaged: keep.input.checked,
+        stagedOnly: stagedOnly.input.checked,
+        paths: !stagedOnly.input.checked && chosen.length < files.length ? chosen : undefined
+      })
+    }, 'Create stash', 'sc-primary')
+    const cancelBtn = button('Cancel', () => finish(null))
+    const dialog = div('dialog name-dialog sc-stash-dialog')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.setAttribute('aria-label', 'Create stash')
+    const heading = document.createElement('h2')
+    heading.textContent = 'Create stash'
+    const body = div('body')
+    body.append(message, opts, filesTitle, fileBox)
+    const footer = document.createElement('footer')
+    footer.append(cancelBtn, createBtn)
+    dialog.append(heading, body, footer)
+    const overlay = div('overlay')
+    overlay.append(dialog)
+    document.body.append(overlay)
+    function finish(result: StashChoice | null) {
+      overlay.remove()
+      done(result)
+    }
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) finish(null) })
+    dialog.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); finish(null) }
+      else if (e.key === 'Enter' && e.target === message) { e.preventDefault(); createBtn.click() }
+    })
+    message.focus()
+  })
+}
+
 export function createSourceView(onBack: () => void, onMr: () => void) {
   const element = div('sc')
   element.hidden = true
   const head = div('sc-head')
   const title = document.createElement('strong')
   const refresh = button('Refresh', () => void reload())
-  head.append(button('← Files', onBack), title, refresh, button('MR preview', onMr))
+  head.append(button('← Files', onBack), title, refresh, button('MR Preview', onMr))
+  type View = 'changes' | 'branches' | 'history' | 'stash'
+  const tabs = div('sc-tabs')
+  tabs.setAttribute('role', 'group')
+  tabs.setAttribute('aria-label', 'Git views')
+  const tabButtons = new Map<View, HTMLButtonElement>()
+  for (const [view, label] of [['changes', 'Changes'], ['branches', 'Branches'], ['history', 'History'], ['stash', 'Stash']] as const) {
+    const item = button(label, () => showView(view))
+    tabButtons.set(view, item)
+    tabs.append(item)
+  }
   const form = div('sc-form')
-  const message = document.createElement('textarea')
-  message.placeholder = 'Commit message'
-  message.setAttribute('aria-label', 'Commit message')
-  const actions = div('sc-actions')
-  const commit = button('Commit', () => void run({ kind: 'commit', message: message.value }, 'Commit created.'))
+  const repository = div('sc-note sc-repository')
+
+  // Remote actions: fetch, pull, push.
+  const remoteRow = div('sc-remote-row')
   const remote = document.createElement('select')
   remote.setAttribute('aria-label', 'Push remote')
-  const destination = div('sc-note')
-  const repository = div('sc-note sc-repository')
+  const fetch = button('Fetch', () => void run({ kind: 'fetch', remote: remote.value }, 'Fetch completed.'))
+  const pull = button('Pull', () => void run({ kind: 'pull' }, 'Pull completed.'))
   const push = button('Push', () => {
     if (!status?.branch) return
     const ref = status.pushRef ?? `refs/heads/${status.branch}`
     void run({ kind: 'push', remote: remote.value, ref }, 'Push completed.')
   })
-  const notice = div('sc-note')
+  remoteRow.append(fetch, pull, remote, push)
+
+  const message = document.createElement('textarea')
+  message.placeholder = 'Commit message'
+  message.setAttribute('aria-label', 'Commit message')
+
+  const amend = document.createElement('input')
+  amend.type = 'checkbox'
+  const amendLabel = document.createElement('label')
+  amendLabel.className = 'sc-amend'
+  amendLabel.append(amend, document.createTextNode('Amend last commit'))
+
+  const actions = div('sc-actions')
+  const commit = button('Commit', () => void run({ kind: 'commit', message: message.value, amend: amend.checked }, 'Commit created.'), 'Commit', 'sc-primary')
+  const commitPush = button('Commit & Push', () => void commitAndPush())
+  actions.append(commit, commitPush)
+
+  const destination = div('sc-note')
+  const notice = div('sc-note sc-status')
   notice.setAttribute('role', 'status')
-  actions.append(commit, remote, push)
-  form.append(repository, message, actions, destination, notice)
+  form.append(repository, remoteRow, message, amendLabel, actions, destination)
+
   const list = div('sc-list')
+  const filterBox = div('sc-filter')
   const filter = document.createElement('input')
   filter.type = 'search'
   filter.placeholder = 'Filter changed files'
   filter.setAttribute('aria-label', 'Filter changed files')
+  const clearFilter = button('×', () => { filter.value = ''; renderGroups() }, 'Clear filter')
+  filterBox.append(filter, clearFilter)
   const groups = div('sc-groups')
-  list.append(filter, groups)
+  list.append(filterBox, groups)
   const diff = div('sc-diff')
   diff.hidden = true
-  element.append(head, form, list, diff)
+  const stashPanel = div('sc-list sc-stash-section')
+  const refsPanel = div('sc-list')
+  const refFilter = document.createElement('input')
+  refFilter.type = 'search'
+  refFilter.className = 'sc-stash-search'
+  const refRows = div('sc-ref-rows')
+  const refScope = div('sc-actions')
+  refFilter.oninput = renderRefs
+  refsPanel.append(refScope, refFilter, refRows)
+  const body = div('sc-body')
+  body.append(list, stashPanel, refsPanel, diff)
+  const conflict = createConflictEditor({
+    onClose: () => closeConflict(),
+    onResolved: () => { closeConflict(); void reload(true) },
+    openExternal: (p) => void openEditor(p)
+  })
+  element.append(head, tabs, form, notice, body, conflict.element)
+
+  /** Shows the in-panel conflict editor for one file, hiding the lists behind it. */
+  function openConflict(path: string) {
+    if (!rootId || !status) return
+    hideDiff()
+    void conflict.open(rootId, status.branch, path)
+    updateView()
+  }
+
+  /** Returns from the conflict editor to the normal lists. */
+  function closeConflict() {
+    conflict.close()
+    updateView()
+  }
 
   let rootId: string | null = null
   let status: SourceStatus | null = null
   let generation = 0
   let diffGeneration = 0
   let busy = false
+  let view: View = 'changes'
+  let stashQuery = ''
+  let historyRef: string | undefined
+  let refsGeneration = 0
+  let refsBusy = false
+  let refsError = ''
+  let branches: MrBranches | null = null
+  let commits: { commits: SourceCommit[]; truncated: boolean } | null = null
   const drafts = new Map<string, string>()
   const expanded = new Map<string, boolean>()
   const errorText = (error: unknown) =>
     error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error)
+
+  function updateView() {
+    const resolving = !conflict.element.hidden
+    head.hidden = tabs.hidden = body.hidden = resolving
+    form.hidden = resolving || view !== 'changes'
+    list.hidden = view !== 'changes'
+    stashPanel.hidden = view !== 'stash'
+    refsPanel.hidden = view !== 'branches' && view !== 'history'
+    body.classList.toggle('sc-reading', !diff.hidden)
+    for (const [key, item] of tabButtons) item.setAttribute('aria-pressed', String(view === key))
+  }
+
+  function showView(next: View, ref?: string) {
+    if (next === view && (next !== 'history' || ref === historyRef)) {
+      hideDiff()
+      return
+    }
+    view = next
+    historyRef = ref
+    closeConflict()
+    hideDiff()
+    if (next === 'stash') renderStashPanel()
+    if (next === 'branches' || next === 'history') {
+      refFilter.value = ''
+      void loadRefs(next)
+    } else {
+      refsGeneration++
+      refsBusy = false
+    }
+  }
+
+  async function loadRefs(target: 'branches' | 'history') {
+    if (!rootId) return
+    const request = ++refsGeneration
+    refsError = ''
+    refsBusy = true
+    renderRefs()
+    try {
+      if (target === 'branches') {
+        const result = await orca.plugin.request('lev.mrBranches', { rootId })
+        if (request === refsGeneration) branches = result
+      } else {
+        const result = await orca.plugin.request('lev.sourceHistory', { rootId, ref: historyRef })
+        if (request === refsGeneration) commits = result
+      }
+    } catch (error) {
+      if (request === refsGeneration) refsError = errorText(error)
+    } finally {
+      if (request === refsGeneration) {
+        refsBusy = false
+        renderRefs()
+      }
+    }
+  }
+
+  function renderRefs() {
+    refScope.replaceChildren()
+    if (view === 'history' && historyRef) {
+      refScope.append(document.createTextNode(historyRef.replace(/^refs\/(heads|remotes)\//, '')),
+        button('All branches', () => showView('history')))
+    }
+    refFilter.placeholder = view === 'branches' ? 'Filter branches' : 'Search hash, message, or author'
+    refFilter.setAttribute('aria-label', refFilter.placeholder)
+    refRows.replaceChildren()
+    const note = div('sc-note')
+    if (refsBusy || refsError) {
+      note.textContent = refsError || 'Loading Git data…'
+      refRows.append(note)
+      return
+    }
+    const query = refFilter.value.trim().toLowerCase()
+    if (view === 'branches') {
+      const all = branches?.branches ?? []
+      for (const remote of [false, true]) {
+        const group = all.filter((branch) => branch.remote === remote && branch.name.toLowerCase().includes(query))
+        if (!group.length) continue
+        const heading = div('sc-group-head')
+        heading.textContent = remote ? 'Remote branches' : 'Local branches'
+        refRows.append(heading)
+        for (const branch of group) {
+          const row = div('sc-ref-row')
+          const current = !remote && branch.name === branches?.current
+          const label = button(branch.name + (current ? ' · current' : ''),
+            () => showView('history', (remote ? 'refs/remotes/' : 'refs/heads/') + branch.name), branch.name, 'sc-path')
+          row.append(label, button('Copy', () => copyValue(branch.name, 'Branch name'), 'Copy branch name'))
+          refRows.append(row)
+        }
+      }
+      if (!refRows.childElementCount) {
+        note.textContent = query ? 'No matching branches.' : 'No local or remote branches.'
+        refRows.append(note)
+      }
+      return
+    }
+    for (const commit of commits?.commits ?? []) {
+      if (![commit.hash, commit.subject, commit.author, commit.refs].some((field) => field.toLowerCase().includes(query))) continue
+      const row = div('sc-ref-row')
+      const item = button('', () => void showDiff({ commit: commit.hash }, commit.subject), commit.subject, 'sc-path sc-commit-row')
+      const subject = document.createElement('span')
+      subject.textContent = (commit.parents.length > 1 ? '⑂ ' : '') + (commit.subject || '(no subject)')
+      const details = document.createElement('span')
+      details.className = 'sc-code'
+      details.textContent = [commit.hash.slice(0, 8), commit.author, commit.date.slice(0, 10), commit.refs].filter(Boolean).join(' · ')
+      item.append(subject, details)
+      row.append(item, button('Copy', () => copyValue(commit.hash, 'Commit hash'), 'Copy commit hash'))
+      refRows.append(row)
+    }
+    note.textContent = !refRows.childElementCount ? 'No matching commits.' : ''
+    if (commits?.truncated) note.textContent += (note.textContent ? ' ' : '') + 'Showing up to 200 recent commits.'
+    if (note.textContent) refRows.append(note)
+  }
+
+  function copyValue(text: string, label: string) {
+    void orca.plugin.request('lev.copy', { text }).then(() => report(label + ' copied.'))
+      .catch((error) => report(errorText(error), true))
+  }
 
   function report(text: string, failed = false) {
     notice.textContent = text
     notice.setAttribute('role', failed ? 'alert' : 'status')
   }
 
+  const hasConflict = () => Boolean(status?.changes.some((change) => change.conflict))
+  const canCommit = () => Boolean(status) && !busy && Boolean(message.value.trim()) && !hasConflict() &&
+    (amend.checked ? !status!.unborn : status!.changes.some(isStaged))
+  const canPush = () => Boolean(status?.branch) && !status!.unborn && Boolean(remote.value)
+
   function updateButtons() {
     const state = status
     refresh.disabled = busy
     message.disabled = busy || !state
+    amend.disabled = busy || !state || state.unborn
     remote.disabled = busy || Boolean(state?.pushRemote)
-    commit.disabled = busy || !state || !state.changes.some(isStaged) || state.changes.some((change) => change.conflict) || !message.value.trim()
-    push.disabled = busy || !state?.branch || state.unborn || !remote.value
+    fetch.disabled = busy || !state || !remote.value
+    pull.disabled = busy || !state?.upstream
+    commit.disabled = !canCommit()
+    commitPush.disabled = !canCommit() || !canPush()
+    push.disabled = busy || !canPush()
+    if (view === 'stash') renderStashPanel()
     destination.textContent = !state ? '' : !state.branch ? 'Detached HEAD'
       : remote.value ? `${remote.value} / ${(state.pushRef ?? state.branch).replace(/^refs\/heads\//, '')}`
       : state.pushRemote ? `Upstream ${state.pushRemote} has no configured push remote.` : 'No Git remote configured.'
     push.textContent = state?.pushRemote ? 'Push' : 'Publish branch'
   }
 
-  function group(key: string, label: string, count: number, rows: HTMLElement[], action?: HTMLButtonElement) {
+  function group(key: string, label: string, count: number, rows: HTMLElement[], actions: HTMLButtonElement[] = [], danger = false) {
     const el = document.createElement('details')
-    el.open = expanded.get(key) ?? key !== 'commits'
+    el.open = expanded.get(key) ?? (key !== 'commits' && key !== 'incoming')
     el.ontoggle = () => { if (el.isConnected) expanded.set(key, el.open) }
     const summary = document.createElement('summary')
-    summary.className = 'sc-group-head'
+    summary.className = 'sc-group-head' + (danger ? ' sc-conflict' : '')
     summary.textContent = `${label} (${count})`
     el.append(summary, ...rows)
-    if (action) {
-      action.disabled = busy || count === 0
+    if (actions.length) {
       const heading = div('sc-bulk')
-      heading.append(el, action)
+      const bar = div('sc-bulk-actions')
+      bar.append(...actions)
+      heading.append(el, bar)
       return heading
     }
     return el
+  }
+
+  function fileRow(path: string, oldPath: string | null, side: 'staged' | 'unstaged', code: string, extra: HTMLElement[], danger = false): HTMLElement {
+    const row = div('sc-row')
+    const label = oldPath ? `${oldPath} → ${path}` : path
+    const file = button(label, () => void showDiff({ path, side }, label))
+    file.className = 'sc-path'
+    const codeEl = document.createElement('span')
+    codeEl.className = 'sc-code' + (danger ? ' danger' : '')
+    codeEl.textContent = code
+    row.append(file, codeEl, ...extra)
+    return row
+  }
+
+  function commitRows(key: string, label: string, commits: Array<{ hash: string; subject: string }>, count: number): HTMLElement {
+    const rows = commits.map(({ hash, subject }) => {
+      const row = div('sc-row')
+      const text = `${hash.slice(0, 8)}  ${subject || '(no subject)'}`
+      const item = button(text, () => void showDiff({ commit: hash }, text))
+      item.className = 'sc-path'
+      row.append(item)
+      return row
+    })
+    return group(key, label, count, rows)
   }
 
   function renderGroups() {
@@ -140,41 +539,68 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
       return
     }
     const query = filter.value.trim().toLowerCase()
-    const stages = (['unstaged', 'staged'] as const).map((side) => {
-      const staged = side === 'staged'
-      const changes = status!.changes.filter(staged ? isStaged : isUnstaged)
-      const rows = changes.filter((c) => c.path.toLowerCase().includes(query) || c.oldPath?.toLowerCase().includes(query)).map((change) => {
+    const match = (p: string, o: string | null) => p.toLowerCase().includes(query) || Boolean(o?.toLowerCase().includes(query))
+    const sections: HTMLElement[] = []
+
+    const conflicts = status.changes.filter((c) => c.conflict && match(c.path, c.oldPath))
+    if (status.changes.some((c) => c.conflict)) {
+      const rows = conflicts.map((change) => {
         const row = div('sc-row')
-        const label = change.oldPath ? `${change.oldPath} → ${change.path}` : change.path
-        const file = button(label, () => void showDiff({ path: change.path, side }, label))
+        const file = button(change.path, () => openConflict(change.path), `Resolve ${change.path}`)
         file.className = 'sc-path'
         const code = document.createElement('span')
-        code.className = 'sc-code'
-        code.textContent = change.conflict ? 'Conflict' : staged ? change.index : change.worktree
-        const action = button(staged ? '−' : '+', () => void run({ kind: staged ? 'unstage' : 'stage', path: change.path }),
-          `${staged ? 'Unstage' : 'Stage'} ${change.path}`)
-        action.disabled = busy
-        row.append(file, code, action)
+        code.className = 'sc-code danger'
+        code.textContent = 'Conflict'
+        row.append(file, code,
+          button('Resolve', () => openConflict(change.path), `Open the conflict editor for ${change.path}`),
+          button('Ours', () => void run({ kind: 'resolve', path: change.path, side: 'ours' }, 'Kept your version.'), `Keep your whole version of ${change.path}`),
+          button('Theirs', () => void run({ kind: 'resolve', path: change.path, side: 'theirs' }, 'Kept their version.'), `Keep their whole version of ${change.path}`))
         return row
       })
-      return group(side, staged ? 'Staged changes' : 'Changes', changes.length, rows,
-        button(staged ? '− Unstage all' : '+ Stage all', () => void run({ kind: staged ? 'unstage' : 'stage' })))
-    })
-    const commits = status.commits.map(({ hash, subject }) => {
-      const row = div('sc-row')
-      const label = `${hash.slice(0, 8)}  ${subject || '(no subject)'}`
-      const item = button(label, () => void showDiff({ commit: hash }, label))
-      item.className = 'sc-path'
-      row.append(item)
-      return row
-    })
-    groups.replaceChildren(...stages, group('commits', status.upstream ? 'Outgoing commits' : 'Recent commits',
-      status.upstream ? status.ahead : commits.length, commits))
+      sections.push(group('conflicts', 'Merge conflicts', status.changes.filter((c) => c.conflict).length, rows, [], true))
+    }
+
+    const unstaged = status.changes.filter((c) => !c.conflict && isUnstaged(c))
+    const unstagedRows = unstaged.filter((c) => match(c.path, c.oldPath)).map((change) =>
+      fileRow(change.path, change.oldPath, 'unstaged', change.worktree, [
+        iconAction('⟲', () => void discard(change.path), `Discard changes in ${change.path}`),
+        iconAction('+', () => void run({ kind: 'stage', path: change.path }), `Stage ${change.path}`)
+      ]))
+    const discardAll = bulk('⟲ Discard all', () => void discard(), 'Discard all tracked changes', busy || unstaged.length === 0)
+    const stageAll = bulk('+ Stage all', () => void run({ kind: 'stage' }), 'Stage all changes', busy || unstaged.length === 0)
+    sections.push(group('unstaged', 'Changes', unstaged.length, unstagedRows, [discardAll, stageAll]))
+
+    const staged = status.changes.filter(isStaged)
+    const stagedRows = staged.filter((c) => match(c.path, c.oldPath)).map((change) =>
+      fileRow(change.path, change.oldPath, 'staged', change.index, [
+        iconAction('−', () => void run({ kind: 'unstage', path: change.path }), `Unstage ${change.path}`)
+      ]))
+    const unstageAll = bulk('− Unstage all', () => void run({ kind: 'unstage' }), 'Unstage all changes', busy || staged.length === 0)
+    sections.push(group('staged', 'Staged changes', staged.length, stagedRows, [unstageAll]))
+
+    sections.push(commitRows('commits', status.upstream ? 'Outgoing commits' : 'Recent commits',
+      status.commits, status.upstream ? status.ahead : status.commits.length))
+    if (status.upstream) sections.push(commitRows('incoming', 'Incoming commits', status.incoming, status.behind))
+
+    groups.replaceChildren(...sections)
+  }
+
+  /** A group's corner button with an explicit disabled state. */
+  function bulk(label: string, onClick: () => void, title: string, disabled: boolean): HTMLButtonElement {
+    const action = button(label, onClick, title)
+    action.disabled = disabled
+    return action
+  }
+
+  function iconAction(label: string, onClick: () => void, title: string): HTMLButtonElement {
+    const action = button(label, onClick, title)
+    action.disabled = busy
+    return action
   }
 
   function render() {
     title.textContent = status ? `${status.branch ?? 'Detached HEAD'}${status.upstream ? `  ↑${status.ahead} ↓${status.behind}` : ''}` : 'Source Control'
-    title.title = status?.repository ?? ''
+    title.title = status?.upstream ? `${status.ahead} ahead, ${status.behind} behind ${status.upstream}` : status?.repository ?? ''
     repository.textContent = repository.title = status?.repository ?? ''
     const prior = remote.value
     remote.replaceChildren(...(status?.remotes ?? []).map((name) => new Option(name, name)))
@@ -190,7 +616,7 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     diffGeneration++
     diff.hidden = true
     diff.replaceChildren()
-    list.hidden = false
+    updateView()
   }
 
   async function reload(preserveNotice = false) {
@@ -218,27 +644,288 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     }
   }
 
-  async function run(action: SourceAction, success = '') {
-    if (!rootId || !status || busy) return
+  async function run(action: SourceAction, success = '', expectedRoot = rootId, expectedBranch = status?.branch): Promise<boolean> {
+    if (!rootId || !status || busy || rootId !== expectedRoot || status.branch !== expectedBranch) return false
     const id = rootId
     const request = ++generation
     busy = true
-    report(action.kind === 'push' ? 'Pushing…' : action.kind === 'commit' ? 'Creating commit…' : 'Updating the index…')
+    report(busyMessage(action))
     updateButtons()
     renderGroups()
+    let ok = false
     try {
       await orca.plugin.request('lev.sourceAction', { rootId: id, branch: status.branch, action }, { timeoutMs: 155_000 })
+      ok = true
       if (action.kind === 'commit' && drafts.get(id) === action.message) drafts.delete(id)
-      if (request !== generation) return
-      if (action.kind === 'commit') message.value = ''
+      if (request !== generation) return true
+      if (action.kind === 'commit') { message.value = ''; amend.checked = false }
       report(success)
     } catch (error) {
-      if (request !== generation) return
+      if (request !== generation) return false
       report(errorText(error), true)
     }
     busy = false
     hideDiff()
     await reload(true)
+    return ok
+  }
+
+  function busyMessage(action: SourceAction): string {
+    switch (action.kind) {
+      case 'push': return 'Pushing…'
+      case 'fetch': return 'Fetching…'
+      case 'pull': return 'Pulling…'
+      case 'commit': return action.amend ? 'Amending the commit…' : 'Creating commit…'
+      case 'discard': return 'Discarding changes…'
+      case 'resolve': return 'Resolving the conflict…'
+      case 'stash': return 'Stashing changes…'
+      case 'stashApply': return action.pop ? 'Popping the stash…' : 'Applying the stash…'
+      case 'stashDrop': return 'Dropping the stash…'
+      case 'stashClear': return 'Clearing stashes…'
+      case 'stashBranch': return 'Creating a branch from the stash…'
+      default: return 'Updating the index…'
+    }
+  }
+
+  // ---- Stash drop-down -------------------------------------------------------------------------
+  function renderStashPanel() {
+    const stashes = status?.stashes ?? []
+    const header = div('sc-menu-head')
+    const heading = document.createElement('strong')
+    heading.textContent = `Stashes (${stashes.length})`
+    const create = button('+ Create…', () => void createStash(), 'Create a stash', 'sc-primary')
+    create.disabled = busy || !status || status.unborn || !status.changes.length
+    header.append(heading, create)
+
+    // Toolbar: refresh, apply/pop the latest, clear all.
+    const toolbar = div('acts')
+    const refreshStash = button('Refresh', () => void reload(), 'Refresh the stash list')
+    const applyLatest = button('Apply latest', () => { if (stashes[0]) applyStash(stashes[0], false) }, 'Apply the latest stash')
+    const popLatest = button('Pop latest', () => { if (stashes[0]) applyStash(stashes[0], true) }, 'Apply and drop the latest stash')
+    const clear = button('Clear all', () => void clearStashes(), 'Delete every stash')
+    for (const b of [applyLatest, popLatest, clear]) b.disabled = busy || !stashes.length
+    refreshStash.disabled = busy
+    toolbar.append(refreshStash, applyLatest, popLatest, clear)
+
+    // Search box.
+    const search = document.createElement('input')
+    search.type = 'search'
+    search.className = 'sc-stash-search'
+    search.placeholder = 'Search stashes'
+    search.setAttribute('aria-label', 'Search stashes')
+    search.value = stashQuery
+    const listBox = div('sc-stash-list')
+    const renderRows = () => {
+      const query = stashQuery.trim().toLowerCase()
+      const shown = stashes.filter((s) => !query || s.message.toLowerCase().includes(query) || (s.branch ?? '').toLowerCase().includes(query))
+      if (!shown.length) {
+        const empty = div('sc-menu-empty')
+        empty.textContent = !status ? 'Open a repository first.' : stashes.length ? 'No stash matches the search.' : 'No stashes yet. Create one from your changes.'
+        listBox.replaceChildren(empty)
+        return
+      }
+      listBox.replaceChildren(...shown.map(stashItem))
+    }
+    search.oninput = () => { stashQuery = search.value; renderRows() }
+
+    const focused = stashPanel.contains(document.activeElement) && document.activeElement?.classList.contains('sc-stash-search')
+    const scroll = stashPanel.scrollTop
+    stashPanel.replaceChildren(header, toolbar, search, listBox)
+    renderRows()
+    stashPanel.scrollTop = scroll
+    if (focused) search.focus({ preventScroll: true })
+  }
+
+  function applyStash(stash: GitStash, pop: boolean, withIndex = false) {
+    void run({ kind: 'stashApply', index: stash.index, hash: stash.hash, pop, withIndex },
+      (pop ? 'Stash popped' : 'Stash applied') + (withIndex ? ' with index.' : '.'))
+  }
+
+  function stashItem(stash: GitStash): HTMLElement {
+    const item = div('sc-stash-item')
+    const msg = div('msg')
+    const name = document.createElement('b')
+    name.textContent = stash.message
+    name.title = stash.message
+    const meta = document.createElement('span')
+    meta.className = 'sc-code'
+    meta.textContent = `stash@{${stash.index}}${stash.branch ? ` · ${stash.branch}` : ''}${stash.date ? ` · ${stash.date}` : ''}`
+    msg.append(name, meta)
+    const acts = div('acts')
+    const act = (label: string, onClick: () => void, title: string) => {
+      const b = button(label, onClick, title)
+      b.disabled = busy
+      return b
+    }
+    acts.append(
+      act('Apply', () => applyStash(stash, false), `Apply stash@{${stash.index}}`),
+      act('Pop', () => applyStash(stash, true), `Apply and drop stash@{${stash.index}}`),
+      act('Diff', () => void showDiff({ stash: stash.index, hash: stash.hash }, `stash@{${stash.index}} — ${stash.message}`), `View stash@{${stash.index}}`),
+      stashContextMenu(stash)
+    )
+    item.append(msg, acts)
+    return item
+  }
+
+  function stashContextMenu(stash: GitStash): HTMLElement {
+    const wrap = div('sc-ctx')
+    const items = div('sc-ctx-items')
+    items.hidden = true
+    const add = (label: string, run: () => void, title = label) => items.append(button(label, () => { items.hidden = true; run() }, title))
+    add('Apply with index', () => applyStash(stash, false, true))
+    add('Pop with index', () => applyStash(stash, true, true))
+    add('Create branch…', () => void branchFromStash(stash))
+    add('Copy reference', () => copyStashRef(stash.index))
+    add('Rename…', () => void renameStash(stash))
+    add('Export as patch', () => void exportStash(stash))
+    add('Drop', () => void dropStash(stash), `Drop stash@{${stash.index}}`)
+    const toggle = button('⋯', () => {
+      const show = items.hidden
+      stashPanel.querySelectorAll<HTMLElement>('.sc-ctx-items').forEach((el) => (el.hidden = true))
+      items.hidden = !show
+    }, 'More actions')
+    toggle.disabled = busy
+    toggle.setAttribute('aria-haspopup', 'true')
+    wrap.append(toggle, items)
+    return wrap
+  }
+
+  function copyStashRef(index: number) {
+    void orca.plugin.request('lev.copy', { text: `stash@{${index}}` })
+      .then(() => report(`Copied stash@{${index}} to the clipboard.`))
+      .catch((error) => report(errorText(error), true))
+  }
+
+  async function renameStash(stash: GitStash) {
+    if (!rootId || !status || busy) return
+    const id = rootId
+    const branch = status.branch
+    await openSmallDialog({
+      title: 'Rename stash',
+      mark: 'pencil',
+      where: `stash@{${stash.index}}`,
+      input: { value: stash.message, check: (value) => (value.trim() ? null : 'Enter a stash message.') },
+      ok: 'Rename',
+      run: async (name) => {
+        const ok = await run({ kind: 'stashRename', index: stash.index, hash: stash.hash, message: name }, 'Stash renamed.', id, branch)
+        return ok ? null : notice.textContent || 'Repository changed. Reopen the stash.'
+      }
+    })
+  }
+
+  async function exportStash(stash: GitStash) {
+    if (!rootId || busy) return
+    const id = rootId
+    try {
+      const { path } = await orca.plugin.request('lev.exportStash', { rootId: id, index: stash.index, hash: stash.hash }, { timeoutMs: 60_000 })
+      if (id !== rootId) return
+      report(`Patch saved: ${path}`)
+      await reload(true)
+    } catch (error) {
+      if (id === rootId) report(errorText(error), true)
+    }
+  }
+
+  async function clearStashes() {
+    if (!status || busy) return
+    const id = rootId
+    const { branch, stashes } = status
+    const ok = await confirmDialog('Clear all stashes?', `All ${stashes.length} stashes will be deleted. This cannot be undone.`, 'Clear all')
+    if (ok) await run({ kind: 'stashClear', hashes: stashes.map((stash) => stash.hash) }, 'All stashes cleared.', id, branch)
+  }
+
+  async function branchFromStash(stash: GitStash) {
+    if (!rootId || !status || busy) return
+    const id = rootId
+    const branch = status.branch
+    await openSmallDialog({
+      title: 'Create branch from stash',
+      mark: 'git-branch',
+      where: stash.message,
+      input: {
+        value: '',
+        check: (value) => {
+          const v = value.trim()
+          if (!v) return 'Enter a branch name.'
+          if (v.startsWith('-')) return 'A name cannot start with “-”.'
+          if (/[\s~^:?*[\\]/.test(v)) return 'A name cannot contain spaces or ~ ^ : ? * [ \\.'
+          return null
+        }
+      },
+      ok: 'Create branch',
+      run: async (name) => {
+        const ok = await run({ kind: 'stashBranch', index: stash.index, hash: stash.hash, name },
+          `Branch “${name}” created from the stash.`, id, branch)
+        return ok ? null : notice.textContent || 'Repository changed. Reopen the stash.'
+      }
+    })
+  }
+
+  async function commitAndPush() {
+    if (!canCommit() || !canPush()) return
+    const id = rootId
+    const branch = status!.branch
+    const ref = status!.pushRef ?? `refs/heads/${branch}`
+    const remoteName = remote.value
+    const committed = await run({ kind: 'commit', message: message.value, amend: amend.checked }, 'Commit created.', id, branch)
+    if (committed) {
+      await run({ kind: 'push', remote: remoteName, ref }, 'Commit pushed.', id, branch)
+    }
+  }
+
+  async function discard(path?: string) {
+    if (!status || busy) return
+    const id = rootId
+    const { branch } = status
+    const untracked = path ? status.changes.find((c) => c.path === path)?.worktree === '?' : false
+    const ok = await confirmDialog(
+      path ? 'Discard changes?' : 'Discard all changes?',
+      path
+        ? untracked
+          ? `"${path}" is not tracked. Discarding deletes the file. This cannot be undone.`
+          : `Changes in "${path}" will be lost. This cannot be undone.`
+        : 'All tracked changes in the working tree will be lost. Untracked files are kept. This cannot be undone.',
+      path ? (untracked ? 'Delete file' : 'Discard') : 'Discard all'
+    )
+    if (ok) await run({ kind: 'discard', path }, path ? 'Changes discarded.' : 'All changes discarded.', id, branch)
+  }
+
+  async function dropStash(stash: GitStash) {
+    if (!status || busy) return
+    const id = rootId
+    const { branch } = status
+    const ok = await confirmDialog('Drop stash?', `"${stash.message}" (stash@{${stash.index}}) will be deleted. This cannot be undone.`, 'Drop stash')
+    if (ok) await run({ kind: 'stashDrop', index: stash.index, hash: stash.hash }, 'Stash dropped.', id, branch)
+  }
+
+  async function createStash() {
+    if (!status || busy) return
+    const id = rootId
+    const { branch } = status
+    const files = status.changes.map((c) => c.path)
+    const choice = await stashDialog(files, status.changes.some(isStaged))
+    if (choice) {
+      await run({
+        kind: 'stash',
+        message: choice.message,
+        includeUntracked: choice.includeUntracked,
+        includeIgnored: choice.includeIgnored,
+        keepStaged: choice.keepStaged,
+        stagedOnly: choice.stagedOnly,
+        paths: choice.paths
+      }, 'Changes stashed.', id, branch)
+    }
+  }
+
+  /** Opens a file in Orca's native editor, so the user can edit it or merge a conflict by hand. */
+  async function openEditor(path: string) {
+    if (!rootId) return
+    try {
+      await orca.plugin.request('lev.edit', { rootId, path })
+      report('Opened in Orca’s editor. Save it there, then stage to mark it resolved.')
+    } catch (error) {
+      report(errorText(error), true)
+    }
   }
 
   async function showDiff(selection: SourceDiff, label: string) {
@@ -248,9 +935,14 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     content.textContent = 'Loading diff…'
     const heading = div('sc-note')
     heading.textContent = label
-    diff.replaceChildren(button('← Changes', hideDiff), heading, content)
+    const header: HTMLElement[] = [button('← ' + (view === 'stash' ? 'Stash' : view === 'history' ? 'History' : 'Changes'), hideDiff)]
+    if ('path' in selection) {
+      const path = selection.path
+      header.push(button('✎ Edit file', () => void openEditor(path), `Open ${path} in Orca’s editor`))
+    }
+    diff.replaceChildren(...header, heading, content)
     diff.hidden = false
-    list.hidden = true
+    updateView()
     try {
       const result = await orca.plugin.request('lev.sourceDiff', { rootId, selection }, { timeoutMs: 50_000 })
       if (request !== diffGeneration) return
@@ -269,9 +961,20 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     }
   }
 
-  refresh.onclick = () => { hideDiff(); void reload() }
+  function refreshView() {
+    if (!conflict.element.hidden) return
+    hideDiff()
+    if (view === 'history' || view === 'branches') void loadRefs(view)
+    void reload()
+  }
+  refresh.onclick = refreshView
   remote.onchange = updateButtons
   filter.oninput = renderGroups
+  amend.onchange = () => {
+    if (amend.checked && !message.value.trim() && status?.commits[0]) message.value = status.commits[0].subject
+    if (rootId) drafts.set(rootId, message.value)
+    updateButtons()
+  }
   message.oninput = () => {
     if (rootId) drafts.set(rootId, message.value)
     updateButtons()
@@ -285,12 +988,18 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
 
   return {
     element,
+    refresh: refreshView,
     get isOpen() { return !element.hidden },
     open(id: string) {
       rootId = id
       status = null
+      view = 'changes'
+      historyRef = undefined
       message.value = drafts.get(id) ?? ''
+      amend.checked = false
       filter.value = ''
+      stashQuery = ''
+      closeConflict()
       hideDiff()
       element.hidden = false
       render()
@@ -298,9 +1007,11 @@ export function createSourceView(onBack: () => void, onMr: () => void) {
     },
     close() {
       generation++
+      refsGeneration++
       rootId = null
       busy = false
       element.hidden = true
+      closeConflict()
       hideDiff()
     }
   }

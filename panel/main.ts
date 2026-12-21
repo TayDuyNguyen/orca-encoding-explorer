@@ -5,10 +5,9 @@
  * searches, folders and files is kept for the whole plugin.
  */
 import '../shared/protocol'
-import { goToLine, onAsk, onDefine, setClipboardWriter, showBinary, showFile, showMessage, viewerRoot } from '../viewer/file-viewer'
-import { imageMime } from '../viewer/binary'
-import { detectBom, detectEncoding } from '../viewer/encoding/encoding'
-import { RecentStore } from './explorer/recent'
+import { goToLine, onAsk, onDefine, setBlameProviders, setClipboardWriter, showBinary, showFile, showMessage, viewerRoot } from '../viewer/file-viewer'
+import { imageMime, looksBinary } from '../viewer/binary'
+import { RecentStore, type Recent } from './explorer/recent'
 import { icon, type IconName } from '../shared/icons'
 import { fileImg, folderImg, isBinaryName, setIconLoader } from './explorer/file-kinds'
 import { GIT_LABEL, GitDecor, type GitCode } from '../shared/git-status'
@@ -23,17 +22,45 @@ import { createMrView } from './merge-request/view'
 import { createSourceView } from './source-control/view'
 import { closeDefinitions, showDefinitions } from './definition/picker'
 import type { DefinitionHit } from '../shared/protocol'
+import { createWorkspaceSearch } from './workspace-search'
 
 
 const style = document.createElement('style')
 style.textContent = `
 html, body { height: 100%; }
 .pane { display: flex; flex-direction: column; height: 100vh; }
-.pane > [hidden] { display: none !important; }
+.pane [hidden] { display: none !important; }
+.pane-body { display: flex; flex: 1; min-height: 0; }
+.pane-body > * { min-width: 0; }
+.lev-nav { display: flex; align-items: stretch; gap: 2px; padding: 0 6px;
+  background: var(--orca-card, #252526); border-bottom: 1px solid var(--orca-border, #333); }
+.lev-nav button { gap: 5px; min-width: 0; padding: 0 8px; height: 33px; border-radius: 0; }
+.lev-nav button[aria-pressed="true"] { color: var(--orca-foreground, #e6e6e6);
+  box-shadow: inset 0 -2px var(--orca-ring, currentColor); }
+.lev-workspace { padding: 7px 8px 5px; display: grid; gap: 3px; background: var(--orca-background, #202020);
+  border-bottom: 1px solid var(--orca-border, #333); }
+.lev-workspace .row1 { display: flex; align-items: center; gap: 4px; }
+.lev-home { flex: 0 0 auto; gap: 4px; }
+.lev-home .ico { flex: none; }
+.lev-quick { margin-left: auto; }
+.lev-quick .ico { flex: none; }
+.recent .label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+@media (max-width: 349px) {
+  .lev-nav button { padding: 0 5px; }
+  .lev-nav button:not(.lev-quick) .ico { display: none; }
+  .lev-quick span { display: none; }
+}
+@media (max-width: 699px) {
+  .pane-body.lev-reading > .files, .pane-body.lev-reading > .lev-search { display: none; }
+}
+@media (min-width: 700px) {
+  .pane-body.lev-reading > :is(.files, .lev-search):not([hidden]) {
+    flex: 0 0 clamp(220px, 30%, 330px); border-right: 1px solid var(--orca-border, #333);
+  }
+}
 .files { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .files-head { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 10px 8px; border-bottom: 1px solid var(--orca-border, #333);
   background: var(--orca-card, #252526); }
-.files-head .row1 { display: flex; gap: 4px; align-items: center; }
 .path-input { font-family: var(--orca-font-mono, ui-monospace, Consolas, monospace); font-size: 12px; }
 .path-input[aria-invalid="true"] { border-color: var(--orca-destructive, #c33) !important; }
 .ws-source-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -204,14 +231,17 @@ const pathInput = h('input', {
   type: 'text',
   className: 'path-input',
   placeholder: 'Folder or file path, then Enter…',
+  ariaLabel: 'Folder or file path',
   title: 'Type or paste a local folder or file path (quotes and file:// links are fine) and press Enter',
   spellcheck: false
 })
 const browseBtn = iconButton('folder-search', 'Choose a folder… (opens the system folder dialog)')
-const wsBtn = iconButton('house', 'Follow the workspace focused in Orca')
+const wsBtn = h('button', { type: 'button', className: 'ghost-btn lev-home', title: 'Follow the workspace focused in Orca' },
+  icon('house', 15), 'Home')
 const refreshBtn = iconButton('refresh-cw', 'Scan the folder again')
 const source = h('div', { className: 'ws-source' })
-const promptsBtn = iconButton('clipboard-list', 'Prompt library', 'small')
+const promptsBtn = h('button', { type: 'button', className: 'ghost-btn', title: 'Prompt library' },
+  icon('clipboard-list', 14), 'Prompts')
 promptsBtn.setAttribute('aria-haspopup', 'dialog')
 promptsBtn.addEventListener('click', () => openPromptLibrary(promptsBtn, (name) => notify('Sent to Orca chat: ' + name)))
 const folderBox = h('div', { className: 'recent', hidden: true })
@@ -221,10 +251,13 @@ const recentBox = h('div', { className: 'recent', hidden: true })
 const recentFileList = h('div', { className: 'recent-file-list' })
 const recentFilesSection = h(
   'details',
-  { className: 'recent-files', hidden: true },
+  { className: 'recent-files', hidden: true, open: true },
   h('summary', { className: 'section' }, icon('history', 13), 'Recent files', icon('chevron-right', 16, 'chevron')),
   recentFileList
 )
+const favoritesList = h('div', { className: 'recent-file-list' })
+const favoritesSection = h('details', { className: 'recent-files', hidden: true, open: true },
+  h('summary', { className: 'section' }, 'Favorites', icon('chevron-right', 16, 'chevron')), favoritesList)
 const list = h('div', { className: 'list' })
 const selectionCount = h('span', { className: 'selection-count', hidden: true, role: 'status' })
 const selectedPaths = new Map<string, PathReference['kind']>()
@@ -234,6 +267,9 @@ const pathLabel = h('span', { className: 'path' })
 const pathIcon = h('span', { className: 'kind' })
 const editBtn = iconButton('pencil', 'Edit in Orca')
 const reloadBtn = iconButton('refresh-cw', 'Read the file from disk again')
+const favoriteBtn = h('button', { type: 'button', className: 'ghost-btn', title: 'Add to favorites' }, '☆')
+favoriteBtn.setAttribute('aria-label', 'Favorite file')
+favoriteBtn.onclick = () => { if (openPath) toggleFavorite(openPath) }
 // Path box: folders and files of the folder being typed. A folder goes one level deeper, a file opens.
 const pathSuggest = attachSuggest(
   pathInput,
@@ -297,20 +333,19 @@ const filesView = h(
   h(
     'div',
     { className: 'files-head' },
-    h('div', { className: 'row1' }, withIcon('folder', pathInput), browseBtn, wsBtn, refreshBtn),
-    h('div', { className: 'ws-source-row' }, source, promptsBtn),
     folderBox,
     withIcon('search', filter),
     recentBox,
     meta
   ),
   recentFilesSection,
+  favoritesSection,
   list
 )
 const viewerView = h(
   'div',
   { className: 'viewer', hidden: true },
-  h('div', { className: 'viewer-head' }, backBtn, h('div', { className: 'crumb' }, pathIcon, pathLabel), editBtn, reloadBtn),
+  h('div', { className: 'viewer-head' }, backBtn, h('div', { className: 'crumb' }, pathIcon, pathLabel), favoriteBtn, editBtn, reloadBtn),
   h('div', { className: 'viewer-body' }, viewerRoot)
 )
 const mrView = createMrView({
@@ -324,38 +359,81 @@ const mrView = createMrView({
   copy: (text, what) => void copyLabelled(text, what)
 })
 const mrBtn = iconButton('git-pull-request', 'Merge request preview: compare this branch with another and read the changes', 'small')
-mrBtn.addEventListener('click', () => {
-  if (!rootId) return
-  filesView.hidden = true
-  mrView.open()
-})
+mrBtn.addEventListener('click', () => selectSection('mr'))
 const sourceView = createSourceView(
-  () => {
-    sourceView.close()
-    filesView.hidden = false
-    void loadGit()
-    renderList()
-  },
-  () => {
-    if (!rootId) return
-    sourceView.close()
-    mrView.open()
-  }
+  () => selectSection('files'),
+  () => selectSection('mr')
 )
 const sourceBtn = iconButton('git-branch', 'Source Control: stage, commit and push', 'small')
-sourceBtn.addEventListener('click', () => {
-  if (!rootId) return
-  filesView.hidden = true
-  sourceView.open(rootId)
+sourceBtn.addEventListener('click', () => selectSection('git'))
+
+type Section = 'files' | 'search' | 'git' | 'mr'
+let section: Section = 'files'
+const workspaceSearch = createWorkspaceSearch({
+  context: () => ({ rootId, files, scanning, truncated }),
+  remember: (term) => {
+    recent.addTerm(term)
+    renderRecent()
+  },
+  open: async (path, line) => {
+    if (await openFile(path) && line !== undefined) goToLine(line - 1)
+  }
 })
+function navButton(name: string, glyph: IconName, target: Section): HTMLButtonElement {
+  const button = h('button', { type: 'button', className: 'ghost-btn' }, icon(glyph, 14), name)
+  button.setAttribute('aria-pressed', String(section === target))
+  button.onclick = () => selectSection(target)
+  return button
+}
+const filesNav = navButton('Files', 'folder-tree', 'files')
+const searchNav = navButton('Search', 'search', 'search')
+const gitNav = navButton('Git', 'git-branch', 'git')
+const quickNav = h('button', { type: 'button', className: 'ghost-btn lev-quick', title: 'Quick Open (Ctrl/Cmd+P)' },
+  icon('search', 14), h('span', {}, 'Quick Open'))
+quickNav.setAttribute('aria-label', 'Quick Open')
+quickNav.onclick = () => {
+  selectSection('search')
+  workspaceSearch.focus('files')
+}
+const workspaceToolbar = h('div', { className: 'lev-workspace' },
+  h('div', { className: 'row1' }, withIcon('folder', pathInput), browseBtn, wsBtn, refreshBtn), source)
+const paneBody = h('div', { className: 'pane-body' }, filesView, workspaceSearch.element, viewerView, sourceView.element, mrView.element)
+document.body.append(h('div', { className: 'pane' },
+  h('nav', { className: 'lev-nav', ariaLabel: 'Encoding Explorer' }, filesNav, searchNav, gitNav, promptsBtn, quickNav),
+  workspaceToolbar, paneBody))
+
+function selectSection(next: Section, focus = true): void {
+  if ((next === 'git' || next === 'mr') && !rootId) {
+    notify('Open a local folder or workspace first.', true)
+    return
+  }
+  if (section === 'git' && next !== 'git') sourceView.close()
+  if (section === 'mr' && next !== 'mr') mrView.close()
+  if (section === 'search' && next !== 'search') workspaceSearch.cancel()
+  const previous = section
+  section = next
+  filesNav.setAttribute('aria-pressed', String(next === 'files'))
+  searchNav.setAttribute('aria-pressed', String(next === 'search'))
+  gitNav.setAttribute('aria-pressed', String(next === 'git' || next === 'mr'))
+  filesView.hidden = next !== 'files'
+  workspaceSearch.element.hidden = next !== 'search'
+  hideViewer()
+  if (next === 'files') {
+    void loadGit()
+    renderList()
+    if (focus) filter.focus()
+  } else if (next === 'search' && focus) {
+    workspaceSearch.focus()
+  } else if (next === 'git' && rootId && previous !== 'git') {
+    sourceView.open(rootId)
+  } else if (next === 'mr' && previous !== 'mr') {
+    mrView.open()
+  }
+}
 /** Leave the merge-request view and go back to the file list, refreshing git state. */
 function closeMr(): void {
-  mrView.close()
-  filesView.hidden = false
-  void loadGit()
-  renderList()
+  selectSection('files')
 }
-document.body.append(h('div', { className: 'pane' }, filesView, viewerView, mrView.element, sourceView.element))
 
 let files: Array<{ path: string; size: number }> = []
 let truncated = false
@@ -373,12 +451,14 @@ let scanId = 0
 let rootPath = ''
 /** True while the panel follows Orca's focused workspace; false after a folder was typed. */
 let follow = true
+let locationRequest = 0
+let openingPath = false
 // Recent searches and files live in the plugin's own local storage when it is granted.
-const recent = new RecentStore(
-  typeof orca.storage?.get === 'function'
-    ? { get: (k) => orca.storage.get(k), set: (k, v) => orca.storage.set(k, v) }
-    : null
-)
+const panelStorage = typeof orca.storage?.get === 'function'
+  ? { get: (k: string) => orca.storage.get(k), set: (k: string, v: Recent) => orca.storage.set(k, v) }
+  : null
+const recent = new RecentStore(panelStorage)
+const favorites = new RecentStore(panelStorage, 'favorites')
 
 /** Human-readable file size (B, KB or MB). */
 const formatSize = (n: number): string =>
@@ -390,7 +470,6 @@ const errorText = (err: unknown): string =>
 
 /** Replace the list with a single status line; a trailing ellipsis character shows the clock icon. */
 function message(text: string): void {
-  recentFilesSection.hidden = true
   const busy = /…$/.test(text)
   list.replaceChildren(h('div', { className: 'msg' }, icon(busy ? 'clock' : 'info', 14), text))
 }
@@ -402,6 +481,8 @@ function renderList(): void {
     return
   }
   const terms = filter.value.toLowerCase().split(/\s+/).filter(Boolean)
+  renderRecentFiles(terms.length === 0)
+  renderFavorites(terms.length === 0)
   let rows: Row[]
   let more = 0
   if (terms.length === 0) {
@@ -431,7 +512,6 @@ function renderList(): void {
       return
     }
   }
-  renderRecentFiles(terms.length === 0)
   const items: HTMLElement[] = []
   const collapse = iconButton('list-collapse', 'Collapse all folders', 'small')
   collapse.addEventListener('click', () => {
@@ -971,6 +1051,12 @@ function afterChange(op: FsOp, from: string, to: string | null, refresh = true):
     }
     if (op === 'delete') files = files.filter((f) => !under(f.path, from))
     else if (to) files = files.map((f) => (under(f.path, from) ? { ...f, path: moved(f.path, from, to) } : f))
+    for (const store of [recent, favorites]) {
+      store.updateFiles((file) => {
+        if (!samePath(file.root, rootPath) || !under(file.path, from)) return file
+        return to ? { ...file, path: moved(file.path, from, to) } : null
+      })
+    }
     if (openPath && under(openPath, from)) openPath = to ? moved(openPath, from, to) : null
   } else if (to && op === 'newFile') files = [...files, { path: to, size: 0 }]
   else if (to && op === 'duplicate') {
@@ -1263,6 +1349,34 @@ function renderRecentFiles(show: boolean): void {
   recentFileList.scrollTop = scroll
 }
 
+function isFavorite(path: string): boolean {
+  return favorites.current.files.some((file) => samePath(rootPath, file.root) && path === file.path)
+}
+
+function syncFavorite(): void {
+  const saved = openPath !== null && isFavorite(openPath)
+  favoriteBtn.textContent = saved ? '★' : '☆'
+  favoriteBtn.title = saved ? 'Remove from favorites' : 'Add to favorites'
+  favoriteBtn.setAttribute('aria-pressed', String(saved))
+}
+
+function toggleFavorite(path: string): void {
+  if (!rootPath) return
+  const saved = favorites.current.files.find((file) => samePath(rootPath, file.root) && path === file.path)
+  if (saved) favorites.removeFile(saved.root, saved.path)
+  else favorites.addFile(rootPath, path)
+  syncFavorite()
+  renderFavorites(!filter.value.trim())
+}
+
+function renderFavorites(show: boolean): void {
+  const items = favorites.current.files
+  favoritesSection.hidden = !show || !items.length
+  if (!favoritesSection.hidden) favoritesList.replaceChildren(...items.map(({ root, path }) =>
+    samePath(root, rootPath) ? fileItem(path, 0) : otherFileItem(root, path)
+  ))
+}
+
 /** A recent-file button for the current folder, showing its size in the tooltip. */
 function fileItem(path: string, size: number): HTMLElement {
   const slash = path.lastIndexOf('/')
@@ -1343,7 +1457,7 @@ function renderRecent(): void {
     ...(folders.length === 0
       ? []
       : [
-          h('span', { className: 'label', title: 'Recent folders' }, icon('folder-tree', 14)),
+          h('span', { className: 'label', title: 'Recent folders' }, icon('folder-tree', 14), 'Folders'),
           historyTrack(folders.map((p) =>
             chip(
               lastSegment(p),
@@ -1370,7 +1484,7 @@ function renderRecent(): void {
     renderList()
   })
   recentBox.replaceChildren(
-    h('span', { className: 'label', title: 'Recent searches' }, icon('clock', 14)),
+    h('span', { className: 'label', title: 'Recent searches' }, icon('clock', 14), 'Searches'),
     historyTrack(terms.map((t) =>
       chip(
         t,
@@ -1404,7 +1518,7 @@ function setSource(text: string, path: string, error = false): void {
   source.classList.toggle('error', error)
   pathInput.value = path
   pathInput.removeAttribute('aria-invalid')
-  wsBtn.disabled = follow
+  wsBtn.setAttribute('aria-pressed', String(follow))
 }
 
 /** Switches to a new root: clears the list and returns to it from the viewer. */
@@ -1426,19 +1540,18 @@ function enterRoot(id: string | null, path: string): void {
   filter.value = ''
   jumpBack.length = 0
   syncBack()
-  if (!viewerView.hidden) backToList()
-  if (mrView.isOpen) closeMr()
-  if (sourceView.isOpen) {
-    sourceView.close()
-    filesView.hidden = false
-  }
+  workspaceSearch.reset()
+  selectSection('files', false)
 }
 
 /** Follows the workspace focused in Orca; an unchanged focus keeps the list and the open file. */
 async function loadCurrent(force = false): Promise<void> {
-  if (!follow) return
+  if (!follow || (openingPath && !force)) return
+  const request = ++locationRequest
+  openingPath = false
   try {
     const current = await orca.plugin.request('lev.current', undefined)
+    if (request !== locationRequest || !follow) return
     const nextId = current.root?.id ?? null
     if (!force && nextId === rootId && nextId !== null) return
     enterRoot(nextId, current.root?.path ?? '')
@@ -1453,30 +1566,37 @@ async function loadCurrent(force = false): Promise<void> {
     setSource(`Orca workspace · ${current.root.name}`, current.root.path)
     await loadFiles()
   } catch (err) {
-    message(`Could not read the focused workspace: ${errorText(err)}`)
+    if (request === locationRequest) message(`Could not read the focused workspace: ${errorText(err)}`)
   }
 }
 
 /** Opens a typed or remembered folder (or the folder of a file) and stops following Orca. */
 async function openFolder(input: string, file: string | null = null): Promise<void> {
   if (!input.trim()) return
+  const request = ++locationRequest
+  openingPath = true
   pathInput.value = input
   try {
     const opened = await orca.plugin.request('lev.open', { path: input })
+    if (request !== locationRequest) return
     follow = false
     const sameRoot = rootId === opened.root.id && files.length > 0
     if (!sameRoot) enterRoot(opened.root.id, opened.root.path)
+    else selectSection('files', false)
     setSource(`Folder · ${opened.root.name}`, opened.root.path)
     recent.addFolder(opened.root.path)
     renderRecent()
     if (!sameRoot) await loadFiles()
+    if (request !== locationRequest) return
     const target = file ?? opened.file
     if (target) await openFile(target)
-    else if (sameRoot) backToList()
   } catch (err) {
+    if (request !== locationRequest) return
     pathInput.setAttribute('aria-invalid', 'true')
     setSourceText(errorText(err), 'triangle-alert')
     source.classList.add('error')
+  } finally {
+    if (request === locationRequest) openingPath = false
   }
 }
 
@@ -1527,6 +1647,7 @@ async function loadFiles(background = false): Promise<boolean> {
     if (current()) {
       scanning = false
       if (!filesView.hidden) renderList()
+      workspaceSearch.indexChanged()
     }
   }
 }
@@ -1566,14 +1687,6 @@ async function checkForChanges(): Promise<void> {
 setInterval(() => void checkForChanges(), FILESYSTEM_POLL_MS)
 document.addEventListener('visibilitychange', () => void checkForChanges())
 
-/** NUL bytes in the first 8 KiB mean binary, unless the text is UTF-16 (BOM or zero pattern). */
-function looksBinary(bytes: Uint8Array): boolean {
-  const head = bytes.subarray(0, 8192)
-  if (!head.includes(0)) return false
-  if (detectBom(head)) return false
-  return !/^utf-(16|32)/.test(detectEncoding(head).encoding)
-}
-
 /** Decode base64 into `target` at an offset and return the number of bytes written. */
 function base64ToBytes(data: string, target: Uint8Array, at: number): number {
   const raw = atob(data)
@@ -1582,21 +1695,23 @@ function base64ToBytes(data: string, target: Uint8Array, at: number): number {
 }
 
 /** Open a file in the viewer; stale replies are dropped if another file or folder was opened meanwhile. */
-async function openFile(path: string, updatedRevision?: string): Promise<void> {
-  if (!rootId) return
+async function openFile(path: string, updatedRevision?: string): Promise<boolean> {
+  if (!rootId) return false
   const id = rootId
   const request = ++readId
   /** True while this read is still the latest one and the viewer is shown. */
   const active = () => id === rootId && request === readId && !viewerView.hidden
   readingFile = true
   openPath = path
+  syncFavorite()
   if (updatedRevision === undefined) {
     fileRevision = null
     recent.addFile(rootPath, path)
     showMessage('Reading…')
+    if (!filesView.hidden) renderRecentFiles(!filter.value.trim())
   }
-  filesView.hidden = true
   viewerView.hidden = false
+  paneBody.classList.add('lev-reading')
   // Folder muted, file name bold; the label is right-to-left so a long path keeps the name visible.
   const cut = path.lastIndexOf('/')
   pathLabel.replaceChildren(cut >= 0 ? `${path.slice(0, cut + 1)}` : '', h('b', { textContent: path.slice(cut + 1) }))
@@ -1604,14 +1719,14 @@ async function openFile(path: string, updatedRevision?: string): Promise<void> {
   pathIcon.replaceChildren(kindIcon(path.slice(cut + 1)))
   try {
     const first = await orca.plugin.request('lev.read', { rootId: id, path, offset: 0 })
-    if (!active()) return
+    if (!active()) return false
     const bytes = new Uint8Array(first.size)
     let filled = base64ToBytes(first.data, bytes, 0)
     while (filled < first.size) {
       const chunk = await orca.plugin.request('lev.read', { rootId: id, path, offset: filled })
-      if (!active()) return
+      if (!active()) return false
       // A save between chunks invalidates this read. The next poll retries the newest revision.
-      if (chunk.revision !== first.revision) return
+      if (chunk.revision !== first.revision) return false
       const n = base64ToBytes(chunk.data, bytes, filled)
       if (n === 0) break
       filled += n
@@ -1623,29 +1738,39 @@ async function openFile(path: string, updatedRevision?: string): Promise<void> {
     // No text encoding: images are drawn, anything else opens as a hex dump.
     if (looksBinary(data) || imageMime(data)) {
       showBinary(data, name, updatedRevision !== undefined)
-      return
+      return false
     }
     // No suffix: pass the whole name so Dockerfile, Makefile and the like still get highlighted.
     showFile(data, dot > 0 ? name.slice(dot + 1) : name, name, updatedRevision !== undefined)
+    return true
   } catch (err) {
     if (active()) {
       fileRevision = updatedRevision ?? null
       showMessage(`Could not read ${path}: ${errorText(err)}`)
     }
+    return false
   } finally {
     if (request === readId) readingFile = false
   }
 }
 
 /** Close the viewer and return to the file list, dropping the jump history. */
-function backToList(): void {
+function hideViewer(): void {
   jumpBack.length = 0
   syncBack()
   closeDefinitions()
   readId++
   readingFile = false
   viewerView.hidden = true
-  filesView.hidden = false
+  paneBody.classList.remove('lev-reading')
+}
+
+function backToList(): void {
+  hideViewer()
+  if (section === 'search') {
+    workspaceSearch.focus()
+    return
+  }
   // Reveal the file that was open: its folders open, its row marked and scrolled into view.
   if (openPath) for (const dir of ancestors(openPath)) openDirs().add(dir)
   void loadGit()
@@ -1655,8 +1780,11 @@ function backToList(): void {
 }
 
 refreshBtn.addEventListener('click', () => {
-  if (follow) void loadCurrent(true)
-  else void loadFiles()
+  if (rootId) {
+    void loadFiles(true)
+    if (section === 'git') sourceView.refresh()
+    if (section === 'mr') mrView.refresh()
+  } else if (follow) void loadCurrent(true)
 })
 browseBtn.addEventListener('click', async () => {
   browseBtn.disabled = true
@@ -1713,6 +1841,10 @@ reloadBtn.addEventListener('click', () => {
   if (openPath) void openFile(openPath)
 })
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
+    e.preventDefault()
+    quickNav.click()
+  }
   if (e.altKey && e.key === 'ArrowLeft' && !viewerView.hidden) {
     e.preventDefault()
     goBack()
@@ -1730,7 +1862,7 @@ document.addEventListener('mouseup', (e) => {
 const jumpBack: Array<{ path: string; line: number }> = []
 /** Open a file (if not already shown) and scroll to a position. */
 async function showAt(path: string, index: number): Promise<void> {
-  if (path !== openPath) await openFile(path)
+  if ((path !== openPath || viewerView.hidden) && !await openFile(path)) return
   goToLine(index)
 }
 /** One step back through the Ctrl+click jumps; with none left, back to the file list. */
@@ -1776,6 +1908,24 @@ onDefine(async ({ name, line, x, y }) => {
 setClipboardWriter(copyText)
 setIconLoader(async (names) => (await orca.plugin.request('lev.icons', { names })).svgs)
 
+// Git blame in the viewer: the panel knows the open folder and file, so it supplies the data and
+// the text behind the popup's "View commit" / "Line history" actions. Each closure reads the
+// current root and file at call time, so switching files needs no re-wiring.
+setBlameProviders({
+  blame: async () => {
+    if (!rootId || !openPath) throw new Error('No file is open.')
+    return orca.plugin.request('lev.blame', { rootId, path: openPath }, { timeoutMs: 60_000 })
+  },
+  commit: async (hash) => {
+    if (!rootId) throw new Error('No folder is open.')
+    return (await orca.plugin.request('lev.sourceDiff', { rootId, selection: { commit: hash } }, { timeoutMs: 60_000 })).text
+  },
+  history: async (line) => {
+    if (!rootId || !openPath) throw new Error('No file is open.')
+    return (await orca.plugin.request('lev.lineHistory', { rootId, path: openPath, line }, { timeoutMs: 60_000 })).text
+  }
+})
+
 // Right-click in the viewer -> "Ask AI…": the agent gets the file's full path with the code.
 onAsk((code) => {
   if (!openPath) return
@@ -1786,5 +1936,9 @@ onAsk((code) => {
 void recent.load().then(() => {
   renderRecent()
   if (rootId && !filesView.hidden) renderList()
+})
+void favorites.load().then(() => {
+  renderFavorites(!filter.value.trim())
+  syncFavorite()
 })
 void loadCurrent(true)

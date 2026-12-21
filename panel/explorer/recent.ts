@@ -64,20 +64,22 @@ type Store = {
 /** One history for the whole plugin; saves after every change. */
 export class RecentStore {
   current: Recent = emptyRecent()
+  private revision = 0
 
-  constructor(private readonly store: Store | null) {}
+  constructor(private readonly store: Store | null, private readonly key = STORAGE_KEY) {}
 
   async load(): Promise<Recent> {
+    const revision = this.revision
     let value: unknown = null
     if (this.store) {
       try {
-        value = await this.store.get(STORAGE_KEY)
+        value = await this.store.get(this.key)
       } catch {
         value = null // no storage permission or store unavailable: memory only
       }
     }
     // Keep what this session already recorded when the store has nothing (or is unavailable).
-    if (value !== null && value !== undefined) this.current = parseRecent(value)
+    if (revision === this.revision && value !== null && value !== undefined) this.current = parseRecent(value)
     return this.current
   }
 
@@ -105,12 +107,24 @@ export class RecentStore {
     this.save({ ...this.current, files: this.current.files.filter((f) => !sameFile(f, { root, path })) })
   }
 
+  updateFiles(update: (file: RecentFile) => RecentFile | null): void {
+    const files = this.current.files.flatMap((file) => {
+      const next = update(file)
+      return next ? [next] : []
+    })
+    if (files.length !== this.current.files.length || files.some((file, index) => file !== this.current.files[index])) {
+      const unique = files.filter((file, index) => files.findIndex((other) => sameFile(other, file)) === index)
+      this.save({ ...this.current, files: unique })
+    }
+  }
+
   clear(): void {
     this.save(emptyRecent())
   }
 
   private save(next: Recent): void {
+    this.revision++
     this.current = next
-    this.store?.set(STORAGE_KEY, next).catch(() => undefined)
+    this.store?.set(this.key, next).catch(() => undefined)
   }
 }

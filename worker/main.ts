@@ -18,8 +18,9 @@ import type { AgentTarget, CurrentRoot, OpenedRoot } from '../shared/protocol'
 import { MATERIAL_SVGS } from './icons/material-svgs'
 import { parsePorcelain, type GitStatus } from '../shared/git-status'
 import { fileOp } from './files/file-ops'
+import { searchWorkspaceFiles } from './files/workspace-search'
 import { listBranches, mrCommits, mrDiff, mrSummary, type RunGit } from './git/merge-request'
-import { repositoryOf, sourceAction, sourceDiff, sourceStatus } from './git/source-control'
+import { blameFile, conflictFile, exportStashPatch, lineHistory, repositoryOf, resolveConflictFile, sourceAction, sourceDiff, sourceHistory, sourceStatus } from './git/source-control'
 import { findDefinitions, isIdentifier } from './navigation/definitions'
 
 /** Folders the search scan does not enter (huge, rarely searched); the tree still shows them. */
@@ -782,9 +783,16 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
   orca.panels.handle('lev.fs', async ({ rootId, op, path, name, destination }) =>
     fileOp((await focusedRoot(orca, rootId, opened)).path, op, path, op === 'move' ? destination : name)
   )
+  orca.panels.handle('lev.searchFiles', async ({ rootId, paths, options, limit }) => {
+    const root = await focusedRoot(orca, rootId, opened)
+    return searchWorkspaceFiles(paths, options, limit, (path) => safeFile(root.path, path))
+  })
   orca.panels.handle('lev.git', async ({ rootId }) => gitStatus((await focusedRoot(orca, rootId, opened)).path))
   orca.panels.handle('lev.sourceStatus', async ({ rootId }) =>
     sourceStatus(await repositoryOf((await focusedRoot(orca, rootId, opened)).path))
+  )
+  orca.panels.handle('lev.sourceHistory', async ({ rootId, ref }) =>
+    sourceHistory(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), ref)
   )
   orca.panels.handle('lev.sourceDiff', async ({ rootId, selection }) =>
     sourceDiff(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), selection)
@@ -793,6 +801,25 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
     const repository = await repositoryOf((await focusedRoot(orca, rootId, opened)).path)
     await sourceAction(repository, branch, action)
     return { completed: true as const }
+  })
+  orca.panels.handle('lev.sourceConflict', async ({ rootId, path }) =>
+    conflictFile(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), path)
+  )
+  orca.panels.handle('lev.resolveConflict', async ({ rootId, branch, path, content, stage }) =>
+    resolveConflictFile(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), branch, path, content, stage === true)
+  )
+  orca.panels.handle('lev.exportStash', async ({ rootId, index, hash }) =>
+    exportStashPatch(await repositoryOf((await focusedRoot(orca, rootId, opened)).path), index, hash)
+  )
+  orca.panels.handle('lev.blame', async ({ rootId, path }) => {
+    const root = await focusedRoot(orca, rootId, opened)
+    const repository = await repositoryOf(root.path)
+    return blameFile(repository, relative(repository, await safeFile(root.path, path)))
+  })
+  orca.panels.handle('lev.lineHistory', async ({ rootId, path, line }) => {
+    const root = await focusedRoot(orca, rootId, opened)
+    const repository = await repositoryOf(root.path)
+    return lineHistory(repository, relative(repository, await safeFile(root.path, path)), line)
   })
   orca.panels.handle('lev.define', async ({ rootId, name, path }) => {
     if (!isIdentifier(name)) throw refuse('invalid_params', 'Ctrl+click a function, class or constant name.')

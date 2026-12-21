@@ -147,6 +147,7 @@ export interface MrView {
   element: HTMLElement
   open(): void
   close(): void
+  refresh(): void
   readonly isOpen: boolean
 }
 
@@ -748,6 +749,7 @@ export function createMrView(opts: MrHost): MrView {
 
   return {
     element,
+    refresh: () => refresh.click(),
     get isOpen() {
       return isOpen
     },

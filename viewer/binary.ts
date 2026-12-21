@@ -2,6 +2,14 @@
  * Files with no text encoding (images, executables, archives, ...): which ones the panel can draw
  * as a picture, and a hex dump for everything else.
  */
+import { detectBom, detectEncoding } from './encoding/encoding'
+
+/** NUL bytes in the first 8 KiB usually mean binary, except in Unicode text. */
+export function looksBinary(bytes: Uint8Array): boolean {
+  const head = bytes.subarray(0, 8192)
+  if (!head.includes(0) || detectBom(head)) return false
+  return !/^utf-(16|32)/.test(detectEncoding(head).encoding)
+}
 
 /** Bytes shown per hex dump page; "Show more" adds another page. */
 export const HEX_PAGE_BYTES = 64 * 1024

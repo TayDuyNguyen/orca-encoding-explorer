@@ -5,6 +5,10 @@ Trình duyệt file và trình xem **chỉ đọc** cho Orca, đọc mọi file 
 ## Cách mở
 
 Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải của Orca), sau đó:
+
+Thanh điều hướng **Files**, **Search**, **Git** và **Prompts** dùng màu theo theme Orca. Thanh đường dẫn
+luôn hiện. **Home** quay về workspace đang focus, còn **Prompts** mở thư viện prompt.
+
 1. Panel mở theo **workspace đang focus trong Orca** và tự đổi theo. Muốn xem **thư mục bất kỳ trên máy**: bấm **📂** để chọn bằng hộp chọn thư mục của Windows, hoặc gõ/dán đường dẫn vào ô trên cùng rồi Enter (chấp nhận dấu ngoặc kép và link `file://`; dán đường dẫn một file thì mở luôn file đó). Nút `⌂` để quay lại theo workspace của Orca. Khi gõ sẽ hiện danh sách gợi ý thư mục/file bên trong (↑/↓, Enter hoặc Tab để chọn; chọn thư mục thì đi sâu tiếp, chọn file thì mở luôn).
 2. File hiện dạng **cây thư mục** của thư mục ở ô đường dẫn (thư mục trước, bên phải là số file/dung lượng; bấm hoặc →/← để mở/đóng, ⊟ để thu gọn hết; quay lại từ file sẽ tự mở tới file đó). Gõ vào ô lọc để tìm theo tên file hoặc thư mục; các thư mục khớp hiện thành gợi ý, chọn một thư mục để chỉ xem file trong đó.
 3. Bấm vào file để mở. Cây thư mục, kết quả tìm kiếm và file đang xem tự cập nhật khi dữ liệu trên đĩa thay đổi. Nút `← Files` hoặc `Alt+←` để quay lại danh sách. Bấm `↻` để đọc lại ngay.
@@ -12,6 +16,13 @@ Mở panel **Encoding Explorer** (biểu tượng 📄 trên thanh bên phải c
 5. Dùng **Find in file** (`Ctrl+F`) để tìm từ khóa trong tệp. Để đến dòng, dùng **Go to line** (`Ctrl+G`), nhập `120`, `120:5`, `-1` (dòng cuối) hoặc `+10` / `-10` (tính từ dòng đang chọn), rồi nhấn Enter.
 6. **Quản lý file trong cây:** **chuột phải** vào file/thư mục: **New file… / New folder…** (tạo trong thư mục đó), **Copy name / Copy path / Copy relative path**, **Reveal in File Explorer**, **Rename…** (`F2`), **Duplicate** (tạo `tên copy.đuôi`), **Delete** (`Del`, hỏi xác nhận, chuyển vào **Thùng rác** nên khôi phục được). Chuột phải vào khoảng trống để thao tác ở thư mục gốc. `Shift+Alt+C` copy đường dẫn của dòng đang chọn.
 7. **Hỏi AI:** bôi đen đoạn code (hoặc chỉ trỏ vào một dòng), **chuột phải → Ask AI…**, gõ câu hỏi, Enter. Câu hỏi kèm code (đã giải mã, kèm đường dẫn, số dòng, encoding) được gửi vào **chat Orca** bạn chọn (mặc định là chat của workspace đang mở, gửi bằng `orca agent send`; chat đang bận thì xếp hàng) hoặc agent AI trong terminal Orca, rồi Orca chuyển sang workspace/khung đó. Không bao giờ gõ vào terminal shell thường; không có chat nào thì Enter sẽ copy.
+8. **Search** tìm nội dung đã giải mã trong workspace, gồm Shift-JIS và CP932. Có bộ lọc hoa thường,
+   cả từ, regex, đường dẫn và encoding nhận diện. Bấm kết quả để nhảy tới dòng tương ứng.
+   **Quick Open** (`Ctrl/Cmd+P` trong panel) tìm theo tên hoặc đường dẫn. Tìm nội dung trả tối đa 200
+   kết quả, bỏ qua file nhị phân và file trên 2 MiB.
+9. **Git** có **Changes**, **Branches**, **History**, **Stash** và **MR Preview**. Bấm tên nhánh để
+   xem lịch sử commit, hoặc chọn commit hay stash để xem diff. Bấm ngôi sao trong trình xem tệp để
+   lưu file vào **Favorites**.
 
 **Vì sao là panel mà không phải custom editor?** Orca 1.4.304 chỉ đưa raw bytes cho custom editor (`contentKind: "bytes"`) khi file bị coi là **nhị phân**; file `.frm` Shift-JIS bị coi là text và đọc theo UTF-8. Vì vậy panel dùng **worker** (Node) đọc raw bytes bằng `fs`.
 

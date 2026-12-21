@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "encoding-explorer",
   "name": "Encoding Explorer",
-  "version": "1.9.0",
-  "description": "Browse and manage local files in Orca with Git status and recent history. Review diffs, stage and unstage changes, commit, and push from Source Control. Preview and convert text in 45 encodings, including Shift-JIS and CP932, with syntax highlighting for 60+ languages and Markdown preview. Open files in Orca to edit. Ask AI about selected code, files or folders, and reuse locally saved prompt templates with fill-in variables. Preview a merge request (changed files and diffs against any branch, per commit or combined), and Ctrl+click a name to jump to where it is declared.",
+  "version": "1.10.0",
+  "description": "Browse local folders in Orca with a persistent path bar, recent history and favorites. Open files quickly and search decoded workspace text, including Shift-JIS and CP932. Preview and convert files in 45 encodings with syntax highlighting and Markdown preview. Review changes, branches, commit history, inline blame, stashes, merge conflicts and merge request diffs. Open files in Orca to edit, jump to definitions, and use Ask AI or the Prompt Library for reusable prompts with variables.",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.291"

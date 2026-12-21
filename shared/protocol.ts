@@ -1,6 +1,7 @@
 import type { GitStatus } from './git-status'
-import type { SourceAction, SourceDiff, SourceStatus } from './source-control'
+import type { BlameLine, SourceAction, SourceCommit, SourceDiff, SourceStatus } from './source-control'
 import type { MrBranches, MrCommit, MrDiff, MrRange, MrSummary } from './merge-request'
+import type { WorkspaceSearchPage, WorkspaceSearchQuery } from './workspace-search'
 
 /** One place a name is declared, for Ctrl+click "go to definition". */
 export type DefinitionHit = { path: string; line: number; text: string }
@@ -46,6 +47,10 @@ declare module 'orca' {
       input: { rootId: string; offset?: number }
       output: { files: Array<{ path: string; size: number }>; total: number; truncated: boolean; next: number | null }
     }
+    'lev.searchFiles': {
+      input: { rootId: string; paths: string[]; options: WorkspaceSearchQuery; limit: number }
+      output: WorkspaceSearchPage
+    }
     /** Shows the system's "choose a folder" dialog; `path` is null when it was cancelled. */
     'lev.pickFolder': {
       input: { start: string }
@@ -66,6 +71,10 @@ declare module 'orca' {
       input: { rootId: string }
       output: SourceStatus
     }
+    'lev.sourceHistory': {
+      input: { rootId: string; ref?: string }
+      output: { commits: SourceCommit[]; truncated: boolean }
+    }
     'lev.sourceDiff': {
       input: { rootId: string; selection: SourceDiff }
       output: { text: string; truncated: boolean }
@@ -73,6 +82,31 @@ declare module 'orca' {
     'lev.sourceAction': {
       input: { rootId: string; branch: string | null; action: SourceAction }
       output: { completed: true }
+    }
+    /** The working-tree text of a conflicted file, with its `<<<<<<<` markers, for the conflict editor. */
+    'lev.sourceConflict': {
+      input: { rootId: string; path: string }
+      output: { text: string }
+    }
+    /** Writes the merged content back to a conflicted file, optionally staging it as resolved. */
+    'lev.resolveConflict': {
+      input: { rootId: string; branch: string | null; path: string; content: string; stage: boolean }
+      output: { staged: boolean }
+    }
+    /** Writes a stash's diff to a `.patch` file at the repository root; returns the written path. */
+    'lev.exportStash': {
+      input: { rootId: string; index: number; hash?: string }
+      output: { path: string }
+    }
+    /** Git blame for a file: one entry per line plus the base of a commit URL (null when no remote). */
+    'lev.blame': {
+      input: { rootId: string; path: string }
+      output: { lines: BlameLine[]; webBase: string | null }
+    }
+    /** The commit history of a single line (`git log -L`), newest first, as diff text. */
+    'lev.lineHistory': {
+      input: { rootId: string; path: string; line: number }
+      output: { text: string }
     }
     /**
      * Tree operations: create, rename, move, duplicate, move to the Recycle Bin, reveal.

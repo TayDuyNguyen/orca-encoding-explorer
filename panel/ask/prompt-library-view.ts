@@ -10,6 +10,7 @@ import { deletePromptTemplate, loadPromptTemplates, MAX_PROMPT_NAME, personalPro
 const style = document.createElement('style')
 style.textContent = `
 .prompt-library .prompt-list { display: grid; gap: 12px; }
+.prompt-library .prompt-search { position: sticky; top: 0; }
 .prompt-library .prompt-group h3 { margin: 0 0 4px; font-size: 12px; color: var(--orca-muted-foreground, #999); }
 .prompt-library .prompt-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 34px; }
 .prompt-library .prompt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -43,6 +44,8 @@ const h = <K extends keyof HTMLElementTagNameMap>(
 const chat = h('select')
 chat.setAttribute('aria-label', 'Destination chat')
 const promptList = h('div', { className: 'prompt-list' })
+const search = h('input', { type: 'search', className: 'prompt-search', placeholder: 'Search prompts…' })
+search.setAttribute('aria-label', 'Search prompts')
 const newBtn = h('button', { type: 'button', textContent: 'Add prompt' })
 newBtn.setAttribute('aria-expanded', 'false')
 newBtn.setAttribute('aria-controls', 'library-prompt-form')
@@ -59,7 +62,7 @@ const form = h('form', { id: 'library-prompt-form', hidden: true }, formTitle, n
 const status = h('div', { className: 'library-status', role: 'status' })
 const dialog = h('div', { className: 'dialog prompt-library', role: 'dialog' },
   h('h2', {}, icon('clipboard-list', 16), 'Prompt library'),
-  h('div', { className: 'body' }, chat, promptList, form, status),
+  h('div', { className: 'body' }, chat, search, promptList, form, status),
   h('footer', {}, closeBtn, newBtn)
 )
 dialog.setAttribute('aria-label', 'Prompt library')
@@ -102,6 +105,17 @@ function updateButtons(): void {
   })
 }
 
+/** Lowercases and strips accents so “ca kiem thu” matches “ca kiểm thử”. */
+const fold = (value: string): string => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').toLowerCase()
+
+/** True when every word typed in the search box appears in the prompt name or text. */
+function matchesSearch(prompt: PromptTemplate): boolean {
+  const words = fold(search.value).split(/\s+/).filter(Boolean)
+  if (!words.length) return true
+  const haystack = fold(prompt.name + ' ' + prompt.text)
+  return words.every((word) => haystack.includes(word))
+}
+
 /** Redraws the prompt list, grouped into samples and personal prompts. */
 function renderPrompts(): void {
   /** Builds one titled section with a row per prompt. */
@@ -127,11 +141,13 @@ function renderPrompts(): void {
     })
   )
   promptList.replaceChildren()
-  const personal = personalPrompts(saved)
+  const personal = personalPrompts(saved).filter(matchesSearch)
   if (personal.length) promptList.append(group('Saved prompts', personal))
-  const samples = promptSamples(saved)
+  const samples = promptSamples(saved).filter(matchesSearch)
   if (samples.length) promptList.append(group('Samples', samples))
-  if (!personal.length && !samples.length) promptList.append(h('p', { textContent: 'No saved prompts.' }))
+  if (!personal.length && !samples.length) {
+    promptList.append(h('p', { textContent: search.value.trim() ? 'No prompts match your search.' : 'No saved prompts.' }))
+  }
   updateButtons()
 }
 
@@ -231,10 +247,11 @@ export function openPromptLibrary(trigger: HTMLButtonElement, sent: (name: strin
   overlay.hidden = false
   status.textContent = ''
   setForm(false)
+  search.value = ''
   setTargets([])
   chat.options[0].text = 'Looking for open chats…'
   renderPrompts()
-  newBtn.focus()
+  search.focus()
   const id = ++opening
   const revision = promptRevision
   void loadPromptTemplates().then((entries) => {
@@ -276,6 +293,15 @@ function editPrompt(prompt?: PromptTemplate): void {
 }
 
 text.addEventListener('input', showVariables)
+search.addEventListener('input', renderPrompts)
+search.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && search.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    search.value = ''
+    renderPrompts()
+  }
+})
 newBtn.addEventListener('click', () => editPrompt())
 cancelBtn.addEventListener('click', () => {
   setForm(false)

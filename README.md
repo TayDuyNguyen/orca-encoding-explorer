@@ -17,10 +17,19 @@ Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any t
 ## Use
 
 1. Open the **Encoding Explorer** panel (file icon in Orca's right sidebar).
+   The **Files**, **Search**, **Git**, and **Prompts** controls follow the Orca theme. The workspace
+   toolbar stays available while viewing a file or a Git diff. **Prompts** opens the prompt library.
 2. The panel starts on the **workspace focused in Orca** and follows it. To browse **any local folder**, click **📂** to pick it in the system folder dialog, or type or paste its path in the top box and press Enter (quotes and `file://` links are fine; a path to one file opens that file). `⌂` goes back to following Orca. While typing, a list suggests the folders and files inside (↑/↓, Enter or Tab to pick; a folder goes one level deeper, a file opens).
 3. Files show as a **folder tree** of the folder in the path box (folders first, file counts and sizes on the right; click or →/← to open and close, ⊟ collapses all; going back from a file reveals it). Type in the filter (name or folder, several words allowed) and click a file. Matching folders are suggested under the filter; picking one narrows the list to it.
    The tree, search results and open file refresh automatically when files on disk change. `← Files` or `Alt+←` goes back; `↻` reads the file again on demand.
 4. **History (one for the whole plugin):** folders you opened appear as chips under the path box, searches you used as chips under the filter; click to reuse, `×` forgets one, **Clear** forgets all. With an empty filter, **Recent files** from every folder are listed first (a file from another folder switches to it). Each chip row scrolls horizontally when it fills up. Use the chevron on **Recent files** to show or hide the list. The plugin keeps up to 10 folders, 10 searches, and 10 files in local storage.
+5. **Search** finds decoded text across the indexed workspace, including Shift-JIS and CP932.
+   Use case, whole-word, regex, path, and detected-encoding filters. Open a result to jump to its line.
+   **Quick Open** (`Ctrl/Cmd+P` inside the panel) searches file names and paths. Content search stops at
+   200 results and skips binary files and files over 2 MiB.
+6. **Git** includes **Changes**, **Branches**, **History**, **Stash**, and **MR Preview**.
+   Select a branch to view its commit history, or open a commit or stash to read its diff.
+   Use the star in a file's toolbar to keep it under **Favorites** in Files.
 
 | Action | How |
 |---|---|

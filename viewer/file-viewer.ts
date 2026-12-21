@@ -33,6 +33,7 @@ import { renderMarkdown } from './markdown/markdown'
 import { findMarkdownMatches } from './markdown/markdown-search'
 import { HEX_PAGE_BYTES, dataUrl, hexDump, imageFormat, imageMime } from './binary'
 import { icon, type IconName } from '../shared/icons'
+import type { BlameLine } from '../shared/source-control'
 import { EOL_MODES, TARGETS, convertText, targetLabel, type ConvertResult, type EolMode, type TargetId } from './encoding/convert'
 
 const LINE_HEIGHT = 20
@@ -281,6 +282,44 @@ html.light .t-sec { color: #af00db; } html.light .t-key { color: #001080; } html
 .primary { background: var(--orca-primary, #2563eb); color: var(--orca-primary-foreground, #fff); border-color: transparent; font-weight: 600; }
 .primary:hover:not(:disabled) { filter: brightness(1.1); border-color: transparent; }
 .primary:disabled { opacity: .5; cursor: not-allowed; }
+/* Inline Git blame: a dim annotation after the code, brighter and clickable on the chosen line. */
+.blame-btn { gap: 5px; }
+.row .blame-inline {
+  flex: 0 0 auto; align-self: center; margin-left: 2ch; padding: 0 6px; cursor: pointer;
+  font: 11px var(--orca-font-sans, system-ui, sans-serif); color: var(--orca-muted-foreground, #8a8a8a);
+  opacity: .72; white-space: pre; border-radius: 4px;
+}
+.row .blame-inline:hover { opacity: 1; background: color-mix(in srgb, var(--orca-foreground, #fff) 10%, transparent); color: var(--orca-foreground, #e6e6e6); }
+.row.selected .blame-inline, .row.cur-line .blame-inline { opacity: .95; color: var(--orca-foreground, #cfe8ff); }
+.blame-popup {
+  position: fixed; z-index: 40; max-width: 420px; min-width: 240px;
+  background: var(--orca-card, #252526); color: var(--orca-foreground, #e6e6e6);
+  border: 1px solid var(--orca-border, #444); border-radius: 8px; padding: 10px 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45); font-size: 12px;
+}
+.blame-popup[hidden] { display: none; }
+.blame-popup .subject { font-weight: 600; margin-bottom: 4px; white-space: normal; }
+.blame-popup .meta { color: var(--orca-muted-foreground, #aaa); margin: 2px 0; white-space: normal; word-break: break-word; }
+.blame-popup .meta code { font-family: var(--orca-font-mono, ui-monospace, monospace); }
+.blame-popup .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.blame-popup .acts button { height: 26px; padding: 0 8px; font-size: 11px; }
+.blame-modal {
+  position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .45); padding: 24px;
+}
+.blame-modal[hidden] { display: none; }
+.blame-modal-box {
+  display: flex; flex-direction: column; min-height: 0; width: min(900px, 100%); max-height: 100%;
+  background: var(--orca-card, #252526); border: 1px solid var(--orca-border, #444); border-radius: 10px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .5); overflow: hidden;
+}
+.blame-modal-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--orca-border, #444); }
+.blame-modal-head .blame-modal-title { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blame-modal pre {
+  margin: 0; flex: 1; min-height: 0; overflow: auto; padding: 10px 12px;
+  font: 12px/1.5 var(--orca-font-mono, ui-monospace, Consolas, monospace); white-space: pre;
+}
+.blame-modal .add { color: #4ade80; } .blame-modal .del { color: #f87171; } .blame-modal .hunk { color: #38bdf8; }
 `
 document.head.append(style)
 
@@ -365,6 +404,20 @@ const convertBtn = el('button', {
   title: 'Convert the whole file to another encoding and save it as a new file (Ctrl+Shift+E)'
 })
 convertBtn.append(icon('replace', 14), 'Convert…')
+/** Toggles inline Git blame; `blameAllBtn` (hidden until blame is on) extends it to every line. */
+const blameBtn = el('button', {
+  type: 'button',
+  className: 'tog blame-btn',
+  hidden: true,
+  title: 'Inline Git blame: who last changed the selected line (Ctrl+Shift+B)'
+}, icon('history', 15), 'Blame')
+blameBtn.setAttribute('aria-pressed', 'false')
+blameBtn.setAttribute('aria-label', 'Toggle inline Git blame')
+const blameAllBtn = el('button', {
+  type: 'button', className: 'tog', hidden: true, title: 'Blame every line, not just the selected one'
+}, icon('list-collapse', 16))
+blameAllBtn.setAttribute('aria-pressed', 'false')
+blameAllBtn.setAttribute('aria-label', 'Blame every line')
 /** An input with an icon drawn inside it on the left. */
 const field = (name: IconName, input: HTMLInputElement, className = ''): HTMLLabelElement => {
   const f = el('label', { className: `field${className ? ` ${className}` : ''}` })
@@ -398,6 +451,18 @@ encSelect.value = 'auto'
 langSelect.append(el('option', { value: 'auto', textContent: 'Auto' }))
 fillGrouped(langSelect, LANGUAGES)
 
+// Blame popup (commit details for one line) and the diff/history modal it can open.
+const blamePopup = el('div', { className: 'blame-popup', hidden: true, role: 'dialog', ariaLabel: 'Blame details' })
+const blameModalTitle = el('div', { className: 'blame-modal-title' })
+const blameModalPre = el('pre', { tabIndex: 0 })
+const blameModalClose = el('button', { type: 'button', className: 'icon-btn', title: 'Close (Esc)', ariaLabel: 'Close' }, icon('x', 16))
+const blameModal = el(
+  'div', { className: 'blame-modal', hidden: true, role: 'dialog', ariaLabel: 'Git history' },
+  el('div', { className: 'blame-modal-box' },
+    el('div', { className: 'blame-modal-head' }, blameModalTitle, blameModalClose),
+    blameModalPre)
+)
+
 /** The whole viewer; the host page places it. */
 export const viewerRoot = el(
     'div',
@@ -411,11 +476,15 @@ export const viewerRoot = el(
       binaryMode,
       langPick,
       convertBtn,
+      blameBtn,
+      blameAllBtn,
       searchBar
     ),
     notice,
     viewWrap,
-    status
+    status,
+    blamePopup,
+    blameModal
   )
 
 // ---------------------------------------------------------------------------------------------
@@ -443,6 +512,195 @@ type ViewState = {
 }
 
 let state: ViewState | null = null
+
+// ---------------------------------------------------------------------------------------------
+// Git blame
+// ---------------------------------------------------------------------------------------------
+type BlameData = { lines: BlameLine[]; webBase: string | null }
+/** The host (panel) supplies blame for the current file and the text behind the popup's actions. */
+export type BlameProviders = {
+  blame: () => Promise<BlameData>
+  commit: (hash: string) => Promise<string>
+  history: (line: number) => Promise<string>
+}
+let blameProviders: BlameProviders | null = null
+let blameData: BlameData | null = null
+let blameError: string | null = null
+let blameToken = 0
+
+/** Wires the blame data source; null (no folder open) turns blame off and hides its button. */
+export function setBlameProviders(providers: BlameProviders | null): void {
+  blameProviders = providers
+  blameBtn.hidden = !providers
+  if (!providers) {
+    blameBtn.setAttribute('aria-pressed', 'false')
+    blameAllBtn.hidden = true
+    blameData = null
+    blameError = null
+    blameToken++
+    closeBlamePopup()
+  }
+}
+
+/** Short, human relative time from a Unix-seconds timestamp ("3 days ago"). */
+function relTime(sec: number): string {
+  const diff = Math.max(0, Date.now() / 1000 - sec)
+  const steps: Array<[number, string]> = [
+    [31557600, 'year'], [2629800, 'month'], [604800, 'week'], [86400, 'day'], [3600, 'hour'], [60, 'minute']
+  ]
+  for (const [span, label] of steps) {
+    if (diff >= span) {
+      const n = Math.floor(diff / span)
+      return `${n} ${label}${n === 1 ? '' : 's'} ago`
+    }
+  }
+  return 'just now'
+}
+
+/** The inline annotation text for one line. */
+function blameLabel(b: BlameLine): string {
+  return b.uncommitted ? 'You · Uncommitted changes' : `${b.author || 'Unknown'} · ${relTime(b.time)}`
+}
+
+/** Minimal HTML escaping for text baked into row strings. */
+const esc = (s: string): string =>
+  s.replace(/[&<>"]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;'))
+
+/** Fetches blame for the current file while the Blame toggle is on, guarding against stale results. */
+async function loadBlame(): Promise<void> {
+  if (!blameProviders || !pressed(blameBtn)) return
+  const token = ++blameToken
+  blameData = null
+  blameError = null
+  try {
+    const data = await blameProviders.blame()
+    if (token !== blameToken) return
+    blameData = data
+  } catch (err) {
+    if (token !== blameToken) return
+    blameError = err instanceof Error ? err.message : String(err)
+  }
+  if (pressed(blameBtn)) {
+    render()
+    updateStatus()
+  }
+}
+
+blameBtn.addEventListener('click', () => {
+  const on = !pressed(blameBtn)
+  blameBtn.setAttribute('aria-pressed', String(on))
+  blameAllBtn.hidden = !on
+  closeBlamePopup()
+  if (on) void loadBlame()
+  else {
+    blameData = null
+    blameError = null
+    blameToken++
+    render()
+    updateStatus()
+  }
+})
+blameAllBtn.addEventListener('click', () => {
+  blameAllBtn.setAttribute('aria-pressed', String(!pressed(blameAllBtn)))
+  render()
+})
+
+/** Closes the per-line blame details popup. */
+function closeBlamePopup(): void {
+  blamePopup.hidden = true
+  blamePopup.replaceChildren()
+}
+
+/** Shows a scrollable text modal (a commit's diff, or a line's history). */
+function showBlameModal(title: string, text: string): void {
+  blameModalTitle.textContent = title
+  // Colorize unified-diff lines so adds/removes/hunks stand out.
+  blameModalPre.replaceChildren(
+    ...text.split('\n').map((line, i, all) => {
+      const cls = /^\+(?!\+\+)/.test(line) ? 'add' : /^-(?!--)/.test(line) ? 'del' : /^@@/.test(line) ? 'hunk' : ''
+      const span = el('span', cls ? { className: cls } : {}, line + (i < all.length - 1 ? '\n' : ''))
+      return span
+    })
+  )
+  blameModal.hidden = false
+  blameModalPre.focus()
+}
+blameModalClose.addEventListener('click', () => { blameModal.hidden = true })
+blameModal.addEventListener('click', (e) => { if (e.target === blameModal) blameModal.hidden = true })
+
+/** Opens the details popup for one blamed line, anchored under the clicked annotation. */
+function openBlamePopup(b: BlameLine, line: number, anchor: HTMLElement): void {
+  closeBlamePopup()
+  const short = b.hash.slice(0, 8)
+  if (b.uncommitted) {
+    blamePopup.append(
+      el('div', { className: 'subject', textContent: 'Uncommitted changes' }),
+      el('div', { className: 'meta', textContent: 'This line has not been committed yet.' })
+    )
+  } else {
+    const when = b.time ? new Date(b.time * 1000).toLocaleString() : ''
+    blamePopup.append(
+      el('div', { className: 'subject', textContent: b.summary || '(no commit message)' }),
+      el('div', { className: 'meta', textContent: `${b.author}${b.email ? ` <${b.email}>` : ''}` }),
+      el('div', { className: 'meta', textContent: when }),
+      (() => { const m = el('div', { className: 'meta' }); m.append('commit ', el('code', { textContent: short })); return m })()
+    )
+    const acts = el('div', { className: 'acts' })
+    const copyHash = el('button', { type: 'button', title: 'Copy the full commit hash' }, icon('copy', 14), 'Copy hash')
+    copyHash.addEventListener('click', () => void copyText(b.hash).then(() => { copyHash.lastChild!.textContent = 'Copied' }))
+    const viewCommit = el('button', { type: 'button', title: 'Show this commit' }, icon('git-branch', 14), 'View commit')
+    viewCommit.addEventListener('click', () => {
+      if (!blameProviders) return
+      viewCommit.disabled = true
+      blameProviders.commit(b.hash)
+        .then((text) => showBlameModal(`Commit ${short} — ${b.summary}`, text || '(no changes)'))
+        .catch((err) => showBlameModal(`Commit ${short}`, String(err instanceof Error ? err.message : err)))
+        .finally(() => { viewCommit.disabled = false })
+      closeBlamePopup()
+    })
+    const lineHist = el('button', { type: 'button', title: 'History of this line' }, icon('clock', 14), 'Line history')
+    lineHist.addEventListener('click', () => {
+      if (!blameProviders) return
+      lineHist.disabled = true
+      blameProviders.history(line + 1)
+        .then((text) => showBlameModal(`History of line ${line + 1}`, text || '(no history)'))
+        .catch((err) => showBlameModal(`History of line ${line + 1}`, String(err instanceof Error ? err.message : err)))
+        .finally(() => { lineHist.disabled = false })
+      closeBlamePopup()
+    })
+    acts.append(copyHash, viewCommit, lineHist)
+    if (blameData?.webBase) {
+      const link = `${blameData.webBase}${b.hash}`
+      const copyLink = el('button', { type: 'button', title: link }, icon('link', 14), 'Copy link')
+      copyLink.addEventListener('click', () => void copyText(link).then(() => { copyLink.lastChild!.textContent = 'Copied' }))
+      acts.append(copyLink)
+    }
+    blamePopup.append(acts)
+  }
+  // Position under the annotation, kept inside the viewport.
+  blamePopup.hidden = false
+  const rect = anchor.getBoundingClientRect()
+  const pop = blamePopup.getBoundingClientRect()
+  let left = rect.left
+  if (left + pop.width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - pop.width)
+  let top = rect.bottom + 4
+  if (top + pop.height > window.innerHeight - 8) top = Math.max(8, rect.top - 4 - pop.height)
+  blamePopup.style.left = `${left}px`
+  blamePopup.style.top = `${top}px`
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return
+  if (!blameModal.hidden) blameModal.hidden = true
+  else if (!blamePopup.hidden) closeBlamePopup()
+})
+document.addEventListener('click', (e) => {
+  const t = e.target as HTMLElement
+  if (!blamePopup.hidden && !blamePopup.contains(t) && !t.closest('.blame-inline')) closeBlamePopup()
+}, true)
+
+/** True when blame annotations should be drawn, with data ready. */
+const blameShown = (): boolean => pressed(blameBtn) && blameData !== null
 
 /** True when a toggle button is switched on. */
 const pressed = (b: HTMLButtonElement): boolean => b.getAttribute('aria-pressed') === 'true'
@@ -620,6 +878,8 @@ function render(): void {
   const curLine = current >= 0 ? matches[current].line : -1
   const flashAge = performance.now() - flash.at
   const flashing = flash.line >= 0 && flashAge < FLASH_MS
+  const blameOn = blameShown()
+  const blameEvery = blameOn && pressed(blameAllBtn)
   let html = ''
   for (let i = first; i < last; i++) {
     const marks: Mark[] = []
@@ -629,11 +889,13 @@ function render(): void {
       mi++
     }
     const tokens = tokenizeLine(lines[i], language, states[i])
+    const bl = blameOn && (blameEvery || selected === i) ? blameData!.lines[i] : undefined
     html +=
       `<div class="row${hasHit ? ' hit-line' : ''}${curLine === i ? ' cur-line' : ''}${selected === i ? ' selected' : ''}` +
       `${flashing && flash.line === i ? ' flash' : ''}" style="top:${i * LINE_HEIGHT}px` +
       `${flashing && flash.line === i ? `;--flash-delay:-${Math.round(flashAge)}ms` : ''}" data-line="${i}">` +
-      `<span class="ln">${i + 1}</span><span class="code">${renderLine(lines[i], tokens, marks)}</span></div>`
+      `<span class="ln">${i + 1}</span><span class="code">${renderLine(lines[i], tokens, marks)}</span>` +
+      `${bl ? `<span class="blame-inline" data-bl="${i}" title="Click for commit details">${esc(blameLabel(bl))}</span>` : ''}</div>`
   }
   inner.innerHTML = html
   drawRuler()
@@ -842,6 +1104,10 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.shiftKey && e.key.toLowerCase() === 'e') {
     e.preventDefault()
     openDialog()
+  } else if (mod && e.shiftKey && e.key.toLowerCase() === 'b') {
+    if (blameBtn.hidden) return
+    e.preventDefault()
+    blameBtn.click()
   } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'g') {
     e.preventDefault()
     lineInput.focus()
@@ -861,6 +1127,14 @@ document.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------------------------------------
 inner.addEventListener('click', (e) => {
   const target = e.target as HTMLElement
+  const blameSpan = target.closest<HTMLElement>('.blame-inline')
+  if (blameSpan && blameData) {
+    e.stopPropagation()
+    const i = Number(blameSpan.dataset.bl)
+    const entry = blameData.lines[i]
+    if (entry) openBlamePopup(entry, i, blameSpan)
+    return
+  }
   if (!state || !target.classList.contains('ln')) return
   const line = Number(target.parentElement?.dataset.line)
   state.selected = state.selected === line ? null : line
@@ -1102,7 +1376,8 @@ function updateStatus(): void {
     `${lines.length.toLocaleString()} lines`,
     `EOL: ${eol}`,
     formatBytes(bytes.length),
-    invalid > 0 ? `Invalid: ${invalid}` : ''
+    invalid > 0 ? `Invalid: ${invalid}` : '',
+    pressed(blameBtn) && blameError ? `Blame unavailable: ${blameError}` : ''
   ].filter(Boolean)
   status.replaceChildren(...items.map((t) => el('span', { textContent: t })), hex)
   if (selected !== null) {
@@ -1342,9 +1617,16 @@ export function showFile(bytes: Uint8Array, fileType: string | undefined, name?:
     view.scrollTop = 0
     view.scrollLeft = 0
     markdownPane.scrollTop = 0
+    closeBlamePopup()
   }
   load(bytes, fileType, preview)
   if (preserveView) markdownPane.scrollTop = previewScroll
+  // Blame belongs to the file's committed lines; refetch whenever the shown content changes.
+  if (pressed(blameBtn)) {
+    blameData = null
+    blameError = null
+    void loadBlame()
+  }
 }
 
 /** Replaces the lines with a one-line message (loading, errors). */
