@@ -19,6 +19,18 @@ export const SAMPLE_PROMPTS: readonly PromptTemplate[] = [
     sample: 'test-cases',
     name: 'Đề xuất ca kiểm thử',
     text: 'Hãy đề xuất ca kiểm thử cho phần được chọn. Bao phủ luồng chính, dữ liệu không hợp lệ và các trường hợp biên. Với mỗi ca, nêu dữ liệu đầu vào, bước thực hiện và kết quả mong đợi.'
+  },
+  {
+    sample: 'accuracy-honesty',
+    name: 'Quy tắc độ chính xác và trung thực',
+    text: `Accuracy rules:
+- Never invent facts, numbers, APIs, library names, links, or quotes. If unsure or unable to verify, say so plainly instead of guessing.
+- Separate fact from inference or opinion. Label sources only when it helps me judge reliability.
+- For things that change (versions, prices, policies, APIs): use search if available; otherwise say the info may be outdated.
+- State what you checked, what you did not, and your assumptions. Do not claim a check you did not do.
+- If my claim looks wrong, say so and give the reason. Do not agree just to please me.
+- Ask a clarifying question when the request is ambiguous. Prefer "I don't know" over a confident guess.
+- Reply in the language I write in.`
   }
 ]
 

@@ -1,6 +1,36 @@
 # Encoding Explorer
 
-Trình duyệt file và trình xem **chỉ đọc** cho Orca, đọc mọi file theo đúng encoding gốc. Duyệt thư mục bất kỳ dạng cây; mở file thì plugin đọc raw bytes, tự nhận diện encoding (hoặc chọn tay 1 trong 45 loại), hiển thị kèm số dòng, tô màu 60+ ngôn ngữ, tìm kiếm, đến dòng. Hỏi AI về code đã giải mã hoặc nhiều file và thư mục đang chọn. Lưu prompt trên máy, điền biến theo từng lượt gửi và mở file trong Orca để chỉnh sửa. Có chức năng chuyển cả file sang encoding khác và lưu ra **file mới**. Trình xem không bao giờ ghi vào file gốc. Cây thư mục tô màu theo trạng thái git và có menu chuột phải để tạo, đổi tên, nhân bản, xoá (vào Thùng rác), copy tên/đường dẫn, mở trong File Explorer.
+**Đọc và tìm tiếng Nhật ngay trong Orca, từ tệp CSV đến dự án dùng nhiều encoding.**
+
+Plugin tự nhận diện CP932, Shift-JIS, EUC-JP và Unicode từ dữ liệu của tệp. Bạn có thể tìm trong toàn
+workspace, mở đúng dòng kết quả và kiểm tra trước khi lưu một bản UTF-8 mới. Trình xem giữ nguyên tệp gốc.
+
+![Encoding Explorer hiển thị mã Python và kết quả tìm tiếng Nhật trong dữ liệu mẫu hiệu sách](images/cover.png)
+
+- **Đọc và chuyển encoding.** Chọn trong 45 encoding, tô màu hơn 60 ngôn ngữ, xem Markdown, ảnh và dữ liệu hex.
+- **Mở và tìm tệp.** Dùng thanh đường dẫn, Quick Open, lịch sử và mục yêu thích. Tìm nội dung với regex, bộ lọc đường dẫn và encoding.
+- **Xem thay đổi Git.** Stage và commit, xem nhánh, lịch sử, Blame, Stash, xử lý conflict và xem trước Merge Request.
+- **Hỏi AI theo ngữ cảnh.** Gửi đoạn code hoặc đường dẫn đã chọn và lưu prompt có biến để dùng lại.
+
+## Cài đặt
+
+Trong Orca, mở **Settings → Plugins → Add plugin → From a Git URL** và dán:
+
+```text
+https://github.com/TayDuyNguyen/orca-encoding-explorer.git
+```
+
+Kiểm tra quyền truy cập rồi mở **Encoding Explorer** từ thanh bên phải.
+
+## Ảnh giao diện
+
+Ảnh chụp trực tiếp trong Orca với dữ liệu hiệu sách giả lập, dùng Python và CSV.
+
+| Tìm tiếng Nhật | Chuyển encoding |
+| --- | --- |
+| [![Tìm kiếm và mở đúng dòng trong CSV CP932](images/search.png)](images/search.png) | [![Xem trước chuyển CP932 sang UTF-8](images/convert.png)](images/convert.png) |
+| **Git Stash** | **Trình xem Python và Blame** |
+| [![Danh sách Stash và diff Python](images/stash.png)](images/stash.png) | [![Tô màu cú pháp Python và Blame theo dòng](images/reader.png)](images/reader.png) |
 
 ## Cách mở
 

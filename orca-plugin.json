@@ -3,8 +3,35 @@
   "manifestVersion": 2,
   "id": "encoding-explorer",
   "name": "Encoding Explorer",
-  "version": "1.10.0",
-  "description": "Browse local folders in Orca with a persistent path bar, recent history and favorites. Open files quickly and search decoded workspace text, including Shift-JIS and CP932. Preview and convert files in 45 encodings with syntax highlighting and Markdown preview. Review changes, branches, commit history, inline blame, stashes, merge conflicts and merge request diffs. Open files in Orca to edit, jump to definitions, and use Ask AI or the Prompt Library for reusable prompts with variables.",
+  "version": "1.10.1",
+  "description": "Read Japanese text in Orca, from supplier CSVs to mixed-encoding source trees. Auto-detect CP932, Shift-JIS and Unicode, search decoded text across a workspace, and preview a UTF-8 conversion before saving a new copy. Browse local folders, review Git history, blame, stashes and merge conflicts, or ask AI about selected code from the same panel.",
+  "homepage": "https://github.com/TayDuyNguyen/orca-encoding-explorer",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "Encoding Explorer in Orca with Python source and Japanese text decoded from a CP932 bookstore CSV."
+  },
+  "screenshots": [
+    {
+      "path": "images/search.png",
+      "alt": "Orca workspace search finding Japanese text in fictional bookstore inventory files and opening a matching CP932 line.",
+      "caption": "Search decoded text and jump to the matching line"
+    },
+    {
+      "path": "images/convert.png",
+      "alt": "Encoding Explorer previewing CP932 to UTF-8 conversion with a successful read-back check.",
+      "caption": "Preview conversion and save a new copy"
+    },
+    {
+      "path": "images/stash.png",
+      "alt": "Git Stash tab showing a Python patch and an untracked Markdown file in the fictional bookstore repo.",
+      "caption": "Inspect stash diffs alongside repository history"
+    },
+    {
+      "path": "images/reader.png",
+      "alt": "Encoding Explorer reading fictional bookstore Python code with syntax highlighting and inline Git blame.",
+      "caption": "Read source with syntax highlighting and inline blame"
+    }
+  ],
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.291"

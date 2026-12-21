@@ -1,18 +1,41 @@
 # Encoding Explorer for Orca
 
-A file explorer and **read-only** viewer for [Orca](https://orca.dev) that reads every file in its real
-encoding. Browse any local folder as a tree, open a file and it is decoded from its raw bytes: Japanese
-and Unicode encodings are detected (UTF-8, Shift-JIS, CP932, EUC-JP, UTF-16/32), any of 45 encodings can
-be picked by hand, and the text is shown with line numbers, syntax highlighting (60+ languages), search
-and go to line. Ask AI about decoded code or multiple selected files and folders. Save reusable prompts locally, fill in their variables before sending, and open files in Orca to edit. A Convert dialog saves a
-re-encoded copy as a **new file**; the viewer never writes the original. The tree shows git status
-colors and has a right-click menu (new file / folder, rename, duplicate, delete to the Recycle Bin, copy
-name / path, reveal in File Explorer).
+**Read Japanese text in Orca, from supplier CSVs to mixed-encoding source trees.**
 
-Made for old Japanese Windows sources (`.frm`, `.bas`, `.cls`, `.vbp`, `.sql`, …) saved in
-Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any text file works.
+Encoding Explorer detects CP932, Shift-JIS, EUC-JP and Unicode from the file's bytes. Search decoded
+text across a workspace, jump to the matching line, and preview a UTF-8 conversion before saving a
+new copy. The reader keeps the original file intact.
+
+![Encoding Explorer showing Python source and a search through Japanese bookstore inventory in Orca](images/cover.png)
 
 [Tiếng Việt](README.vi.md)
+
+## What you can do
+
+- **Read and convert.** Choose from 45 encodings, highlight more than 60 languages, preview Markdown and images, or inspect binary files in hex. Check line endings and characters the target encoding cannot represent before saving.
+- **Browse and find.** Navigate local folders with the path bar, Quick Open, recent files and favorites. Search decoded text with regex, case, whole-word, path and encoding filters.
+- **Review Git changes.** Stage and commit, inspect branches and commit history, view inline blame, manage stashes, resolve conflicts, and preview a merge request.
+- **Ask AI with context.** Send selected code or file paths to an Orca chat or terminal agent. Save prompts with variables in the Prompt Library.
+
+## Install
+
+In Orca, open **Settings → Plugins → Add plugin → From a Git URL** and paste:
+
+```text
+https://github.com/TayDuyNguyen/orca-encoding-explorer.git
+```
+
+Review the permissions, then open **Encoding Explorer** from Orca's right sidebar.
+
+## Screenshots
+
+Captured in Orca with fictional bookstore inventory, Python and CSV files.
+
+| Workspace search | Encoding conversion |
+| --- | --- |
+| [![Japanese text search and CP932 result preview](images/search.png)](images/search.png) | [![CP932 to UTF-8 preview with a successful read-back check](images/convert.png)](images/convert.png) |
+| **Git stash diff** | **Python viewer and inline blame** |
+| [![Stash list and Python diff](images/stash.png)](images/stash.png) | [![Python syntax highlighting and Git blame](images/reader.png)](images/reader.png) |
 
 ## Use
 
@@ -39,7 +62,7 @@ Shift-JIS/CP932, which Orca's editor opens as UTF-8 and shows as mojibake. Any t
 | View images and binary files | PNG, JPEG, GIF, WebP, BMP, ICO and AVIF open as a picture (recognized from their bytes, so a missing or wrong extension is fine). Click it to switch between fit and actual size; **Hex** shows the bytes. Any other binary file opens as a hex dump (offset, bytes, ASCII), 64 KiB at a time with **Show next**. |
 | Ask AI about code | Select text (or just point at a line), **right-click → Ask AI…**, type the question, Enter. It goes to the **Orca chat** you pick (the open chat of the focused workspace is preselected, sent with `orca agent send`, queued if the chat is busy) or to an AI agent in an Orca terminal, and that workspace or pane is shown. The code goes already decoded, with the file path, lines and encoding. Plain shells are never targeted; with nothing open, Enter copies the prompt |
 | Ask AI about files or folders | Right-click a tree item and choose **Ask AI…**. Use Ctrl/Cmd+click, Shift+click, or **Add to selection** to combine items before opening the menu. The dialog previews the selected paths. |
-| Reuse a prompt | In **Ask AI**, pick a sample or saved prompt from **Choose a prompt…**. To save the current question, click **Save prompt…** and give it a name. Right-click the question box or press Shift+F10 to insert a prompt at the cursor. Prompts are stored locally by the plugin. The **Prompt library** icon under the folder controls also lets you add, edit or delete prompts and send one with its arrow. The library starts with the most recently active chat in the focused workspace selected. Add variables like `<WORKTREE_PATH>` to a prompt. The editor lists them, and a dialog asks for their values before sending or copying. In the library, **Send & next** sends the prompt and opens a fresh form for the next set of values. |
+| Reuse a prompt | In **Ask AI**, pick a sample or saved prompt from **Choose a prompt…**. To save the current question, click **Save prompt…** and give it a name. Right-click the question box or press Shift+F10 to insert a prompt at the cursor. Prompts are stored locally by the plugin. Use **Prompts** on the toolbar to add, edit, delete, or send a saved prompt. The library starts with the most recently active chat in the focused workspace selected. Add variables like `<WORKTREE_PATH>` to a prompt. The editor lists them, and a dialog asks for their values before sending or copying. In the library, **Send & next** sends the prompt and opens a fresh form for the next set of values. |
 | Go to a line | Use **Go to line** or `Ctrl+G`, enter `120`, `120:5`, `-1` (last line), or `+10` / `-10` (relative to the selected line), then press Enter. |
 | Change highlighting | **Highlight** menu: 60+ languages, picked automatically from the file name |
 | Search | Use **Find in file** or `Ctrl/Cmd+F`. Press `Enter`/`F3` for the next result or `Shift+Enter`/`Shift+F3` for the previous result. `Aa` matches case, `W` matches whole words, and `.*` enables regex. |

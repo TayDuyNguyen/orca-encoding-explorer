@@ -4,7 +4,7 @@ import { addSavedPrompt, parseSavedPrompts, personalPrompts, promptSamples, remo
 test('saved prompts round-trip separately from built-in samples', () => {
   const saved = parseSavedPrompts([{ name: '  Kiểm tra dữ liệu  ', text: 'Xem đầu vào.' }, null, { name: 'incomplete' }])
   const next = addSavedPrompt(saved, 'So sánh', ' So sánh hai file. ')
-  assert.equal(SAMPLE_PROMPTS.length, 3)
+  assert.equal(SAMPLE_PROMPTS.length, 4)
   assert.deepEqual(parseSavedPrompts(JSON.parse(JSON.stringify(next))), [
     { name: 'Kiểm tra dữ liệu', text: 'Xem đầu vào.' },
     { name: 'So sánh', text: 'So sánh hai file.' }
@@ -26,7 +26,7 @@ test('editing saved and sample prompts updates their entries without adding dupl
   const sample = SAMPLE_PROMPTS[0]
   const changed = addSavedPrompt(edited, sample.name, 'My version', sample)
   assert.equal(promptSamples(parseSavedPrompts(changed))[0].text, 'My version')
-  assert.equal(promptSamples(changed).length, 3)
+  assert.equal(promptSamples(changed).length, 4)
   assert.throws(() => addSavedPrompt(changed, 'Stale edit', 'Old draft', sample), /prompt changed/)
   assert.throws(() => addSavedPrompt(changed, 'Dữ liệu', 'Name conflict', promptSamples(changed)[0]), /already exists/)
 })
