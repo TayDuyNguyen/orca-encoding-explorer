@@ -7,6 +7,7 @@ import '../../shared/protocol'
 import { icon, type IconName } from '../../shared/icons'
 import { openAsk, openAskPaths } from '../ask/ask-dialog'
 import { showTreeMenu } from '../explorer/tree-menu'
+import { renderGitFileTree } from '../explorer/git-file-tree'
 import { parseDiff, type MrBranches, type MrCommit, type MrFile, type MrRange, type MrStatus, type MrSummary } from '../../shared/merge-request'
 
 const style = document.createElement('style')
@@ -71,13 +72,12 @@ style.textContent = `
 .mr-commit.all .subject { font-weight: 600; }
 .mr-commit-hint { padding: 4px 8px 2px; font-size: 11px; color: var(--orca-muted-foreground, #999); }
 .mr-list { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 16px; }
+.mr-list .git-folder > summary { margin: 0 4px; font-size: 13px; }
 .mr-row { display: flex; align-items: center; gap: 8px; width: calc(100% - 8px); height: 28px; min-height: 28px; margin: 0 4px; padding: 0 8px;
   border: 0; border-radius: 6px; background: none; color: var(--orca-foreground, #e6e6e6); text-align: left; cursor: pointer; font-size: 13px; }
 .mr-row:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 8%, transparent); }
 .mr-row:focus-visible { outline: 1px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
-.mr-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
-.mr-row .name bdi { direction: ltr; unicode-bidi: plaintext; }
-.mr-row .name .dir { color: var(--orca-muted-foreground, #8a8a8a); font-size: 12px; }
+.mr-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mr-row .name b { font-weight: 500; }
 .mr-row .nums { flex: none; font: 11px var(--orca-font-mono, ui-monospace, Consolas, monospace); white-space: nowrap; }
 .mr-row .tag { flex: none; padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 15px; color: #e2c08d;
@@ -230,6 +230,9 @@ export function createMrView(opts: MrHost): MrView {
   let result: MrSummary | null = null
   let shown: MrFile[] = []
   let rowsDrawn = PAGE
+  const collapsedFolders = new Set<string>()
+  let folderTreeRoot: string | null = null
+  const renderedRows = new Map<number, HTMLElement>()
   let current: string | null = null
   let selected = -1
   const fileNavigation: Array<string | null> = [null]
@@ -498,6 +501,18 @@ export function createMrView(opts: MrHost): MrView {
     const { files: all, target: to, commits: commitCount, unpushed } = result
     const terms = filter.value.toLowerCase().split(/\s+/).filter(Boolean)
     shown = all.filter((f) => terms.every((t) => f.path.toLowerCase().includes(t)))
+      .map((file) => ({ file, segments: file.path.split('/') }))
+      .sort((a, b) => {
+        // Use the same folders-first order as the tree for Previous/Next and pagination.
+        for (let i = 0; i < Math.min(a.segments.length, b.segments.length); i++) {
+          const aIsFile = i === a.segments.length - 1
+          const bIsFile = i === b.segments.length - 1
+          if (aIsFile !== bIsFile) return aIsFile ? 1 : -1
+          const order = a.segments[i].localeCompare(b.segments[i])
+          if (order) return order
+        }
+        return 0
+      }).map(({ file }) => file)
     const add = all.reduce((n, f) => n + (f.additions ?? 0), 0)
     const del = all.reduce((n, f) => n + (f.deletions ?? 0), 0)
     const localCount = all.filter((f) => f.local).length
@@ -514,9 +529,14 @@ export function createMrView(opts: MrHost): MrView {
     ]
     if (localCount) bits.push(h('span', { className: 'sep', textContent: '·' }), h('span', { textContent: `${localCount} local`, title: 'Files with changes not committed yet' }))
     summary.replaceChildren(...bits)
+    renderedRows.clear()
     if (all.length === 0) return void fileList.replaceChildren(h('div', { className: 'mr-note', textContent: `No changes against ${to}.` }))
     if (shown.length === 0) return void fileList.replaceChildren(h('div', { className: 'mr-note', textContent: 'No changed file matches the filter.' }))
-    const rows = shown.slice(0, rowsDrawn).map((f, i) => row(f, i))
+    const rows = renderGitFileTree(shown.slice(0, rowsDrawn).map((f, i) => {
+      const item = row(f, i)
+      renderedRows.set(i, item)
+      return { path: f.path, row: item }
+    }), collapsedFolders, terms.length > 0)
     if (shown.length > rowsDrawn) {
       const more = h('button', { type: 'button', className: 'mr-more', textContent: `Show ${Math.min(PAGE, shown.length - rowsDrawn).toLocaleString()} more (${(shown.length - rowsDrawn).toLocaleString()} left)` })
       more.addEventListener('click', () => {
@@ -539,12 +559,12 @@ export function createMrView(opts: MrHost): MrView {
   }
 
   /** A file's name with its folder part dimmed; the title shows the old path for renames. */
-  function nameOf(f: MrFile): HTMLElement {
+  function nameOf(f: MrFile, showFolder = true): HTMLElement {
     const cut = f.path.lastIndexOf('/')
     return h(
       'span',
       { className: 'name', title: f.oldPath ? `${f.oldPath} → ${f.path}` : f.path },
-      h('bdi', {}, h('span', { className: 'dir', textContent: cut >= 0 ? f.path.slice(0, cut + 1) : '' }), h('b', { textContent: f.path.slice(cut + 1) }))
+      h('bdi', {}, showFolder && cut >= 0 ? h('span', { className: 'dir', textContent: f.path.slice(0, cut + 1) }) : '', h('b', { textContent: f.path.slice(cut + 1) }))
     )
   }
 
@@ -557,7 +577,7 @@ export function createMrView(opts: MrHost): MrView {
       'button',
       { type: 'button', className: 'mr-row' },
       badge(f),
-      nameOf(f),
+      nameOf(f, false),
       f.local ? h('span', { className: 'tag', textContent: 'local', title: 'Not committed yet' }) : '',
       nums(f)
     )
@@ -688,9 +708,17 @@ export function createMrView(opts: MrHost): MrView {
     diffView.hidden = true
     listView.hidden = false
     // Keep the file just read in sight.
-    const rows = fileList.querySelectorAll<HTMLElement>('.mr-row')
-    rows[selected]?.scrollIntoView({ block: 'center' })
-    rows[selected]?.focus({ preventScroll: true })
+    if (selected >= rowsDrawn && selected < shown.length) {
+      rowsDrawn = Math.ceil((selected + 1) / PAGE) * PAGE
+      render()
+    }
+    const row = renderedRows.get(selected)
+    if (!row?.isConnected) return
+    for (let parent = row.parentElement; parent && parent !== fileList; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement) parent.open = true
+    }
+    row.scrollIntoView({ block: 'center' })
+    row.focus({ preventScroll: true })
   }
 
   /** Builds the rows of a diff, capped at the line limit so a huge file cannot freeze the panel. */
@@ -790,6 +818,10 @@ export function createMrView(opts: MrHost): MrView {
     },
     open() {
       isOpen = true
+      const id = opts.rootId()
+      if (folderTreeRoot !== id) collapsedFolders.clear()
+      folderTreeRoot = id
+      selected = -1
       fileNavigation.splice(0, fileNavigation.length, null)
       fileNavigationIndex = 0
       element.hidden = false

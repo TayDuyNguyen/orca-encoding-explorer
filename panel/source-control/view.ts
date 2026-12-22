@@ -5,6 +5,7 @@ import { createConflictEditor } from './conflict'
 import { graphRows, type GraphRow } from './graph'
 import { openSmallDialog } from '../explorer/tree-menu'
 import { icon, type IconName } from '../../shared/icons'
+import { renderGitFileTree } from '../explorer/git-file-tree'
 
 const style = document.createElement('style')
 style.textContent = `
@@ -81,11 +82,14 @@ style.textContent = `
 .sc-filter input { width: 100%; box-sizing: border-box; margin: 4px 0; padding-right: 26px; }
 .sc-filter > button { position: absolute; top: 4px; right: 2px; bottom: 4px; }
 .sc-group-head { justify-content: space-between; padding: 5px 0; font-size: 12px; font-weight: 600; }
-.sc-group-head summary, summary.sc-group-head { display: list-item; cursor: pointer; }
-.sc-conflict summary { color: var(--orca-destructive, #f66); }
-.sc-bulk { position: relative; }
-.sc-bulk summary { padding-right: 160px; }
-.sc-bulk-actions { position: absolute; top: 0; right: 0; display: flex; gap: 4px; }
+.sc-change-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px 8px; }
+.sc-change-heading .sc-group-toggle { display: flex; align-items: center; justify-content: flex-start; gap: 6px; text-align: left; }
+.sc-group-toggle { white-space: nowrap; font-weight: 600; }
+.sc-bulk-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.sc-group-toggle .sc-chevron { transition: transform .12s ease; }
+.sc-group-toggle[aria-expanded="true"] .sc-chevron { transform: rotate(90deg); }
+.sc-row .sc-file { display: flex; align-items: center; gap: 6px; padding-left: 23px; }
+.sc-file .ico { flex: none; color: var(--orca-muted-foreground, #999); }
 .sc-repository { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-row { min-height: 27px; }
 .sc-row .sc-stash { flex: 1; min-width: 0; display: grid; }
@@ -485,6 +489,8 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
   let commits: { commits: SourceCommit[]; truncated: boolean } | null = null
   const drafts = new Map<string, string>()
   const expanded = new Map<string, boolean>()
+  const collapsedFolders = new Set<string>()
+  let folderTreeRoot: string | null = null
   const errorText = (error: unknown) =>
     error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error)
 
@@ -713,22 +719,39 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
   }
 
   function group(key: string, label: string, count: number, rows: HTMLElement[], actions: HTMLButtonElement[] = [], danger = false) {
-    const el = document.createElement('details')
-    el.open = expanded.get(key) ?? (key !== 'commits' && key !== 'incoming')
-    el.ontoggle = () => { if (el.isConnected) expanded.set(key, el.open) }
-    const summary = document.createElement('summary')
-    summary.className = 'sc-group-head' + (danger ? ' sc-conflict' : '')
-    summary.textContent = `${label} (${count})`
-    summary.prepend(icon(danger ? 'triangle-alert' : key === 'staged' ? 'check' : key === 'commits' || key === 'incoming' ? 'history' : 'file-code', 13))
-    el.append(summary, ...rows)
+    const section = div('sc-change-group')
+    const heading = div('sc-change-heading')
+    const content = div('sc-group-content')
+    content.id = `sc-group-${key}`
+    content.append(...rows)
+    const toggle = button(`${label} (${count})`, () => setOpen(content.hidden === true), undefined,
+      'ghost-btn sc-group-head sc-group-toggle' + (danger ? ' sc-conflict' : ''))
+    toggle.setAttribute('aria-controls', content.id)
+    toggle.prepend(icon('chevron-right', 12, 'sc-chevron'),
+      icon(danger ? 'triangle-alert' : key === 'staged' ? 'check' : key === 'commits' || key === 'incoming' ? 'history' : 'file-code', 13))
+    function setOpen(open: boolean) {
+      content.hidden = !open
+      toggle.setAttribute('aria-expanded', String(open))
+      expanded.set(key, open)
+    }
+    setOpen(expanded.get(key) ?? (key !== 'commits' && key !== 'incoming'))
+    heading.append(toggle)
     if (actions.length) {
-      const heading = div('sc-bulk')
       const bar = div('sc-bulk-actions')
       bar.append(...actions)
-      heading.append(el, bar)
-      return heading
+      heading.append(bar)
     }
-    return el
+    section.append(heading, content)
+    return section
+  }
+
+  function styleFileButton(file: HTMLButtonElement, path: string, oldPath: string | null): void {
+    file.className = 'sc-path sc-file'
+    const name = document.createElement('span')
+    name.className = 'sc-file-name'
+    name.textContent = path.slice(path.lastIndexOf('/') + 1)
+    if (oldPath) file.title += ` (renamed from ${oldPath})`
+    file.replaceChildren(icon('file-code', 14), name)
   }
 
   function fileRow(path: string, oldPath: string | null, side: 'staged' | 'unstaged', code: string, extra: HTMLElement[], danger = false): HTMLElement {
@@ -740,7 +763,7 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
       .then(() => { hideDiff(); report('Opened in Orca’s diff editor.') })
       .catch((error) => { report(errorText(error), true); showFileDiff() })
     const file = button(label, openNativeDiff, `Open ${side} diff for ${path} in Orca`)
-    file.className = 'sc-path'
+    styleFileButton(file, path, oldPath)
     const codeEl = document.createElement('span')
     codeEl.className = 'sc-code' + (danger ? ' danger' : code === 'A' || code === '?' ? ' added' : code === 'D' ? ' deleted' : ' modified')
     codeEl.textContent = code
@@ -776,7 +799,7 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
       const rows = conflicts.map((change) => {
         const row = div('sc-row')
         const file = button(change.path, () => void openEditor(change.path), `Open ${change.path} in Orca’s editor`)
-        file.className = 'sc-path'
+        styleFileButton(file, change.path, change.oldPath)
         const code = document.createElement('span')
         code.className = 'sc-code danger'
         code.textContent = 'Conflict'
@@ -784,28 +807,29 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
           button('Resolve', () => openConflict(change.path), `Choose changes in ${change.path}`),
           button('Ours', () => void run({ kind: 'resolve', path: change.path, side: 'ours' }, 'Kept your version.'), `Keep your whole version of ${change.path}`),
           button('Theirs', () => void run({ kind: 'resolve', path: change.path, side: 'theirs' }, 'Kept their version.'), `Keep their whole version of ${change.path}`))
-        return row
+        return { path: change.path, row }
       })
-      sections.push(group('conflicts', 'Merge conflicts', status.changes.filter((c) => c.conflict).length, rows, [], true))
+      sections.push(group('conflicts', 'Merge conflicts', status.changes.filter((c) => c.conflict).length,
+        renderGitFileTree(rows, collapsedFolders, Boolean(query), 'conflicts:'), [], true))
     }
 
     const unstaged = status.changes.filter(canDiscard)
     const unstagedRows = unstaged.filter((c) => match(c.path, c.oldPath)).map((change) =>
-      fileRow(change.path, change.oldPath, 'unstaged', change.worktree, [
+      ({ path: change.path, row: fileRow(change.path, change.oldPath, 'unstaged', change.worktree, [
         iconAction('⟲', () => void discard(change.path), `Discard changes in ${change.path}`),
         iconAction('+', () => void run({ kind: 'stage', path: change.path }), `Stage ${change.path}`)
-      ]))
-    const discardAll = bulk('⟲ Discard all', () => void discardAllChanges(), 'Discard all unstaged changes', busy || unstaged.length === 0)
-    const stageAll = bulk('+ Stage all', () => void run({ kind: 'stage' }), 'Stage all changes', busy || unstaged.length === 0)
-    sections.push(group('unstaged', 'Changes', unstaged.length, unstagedRows, [discardAll, stageAll]))
+      ]) }))
+    const discardAll = bulk('Discard all', () => void discardAllChanges(), 'Discard all unstaged changes', busy || unstaged.length === 0)
+    const stageAll = bulk('Stage all', () => void run({ kind: 'stage' }), 'Stage all changes', busy || unstaged.length === 0)
+    sections.push(group('unstaged', 'Changes', unstaged.length, renderGitFileTree(unstagedRows, collapsedFolders, Boolean(query), 'unstaged:'), [discardAll, stageAll]))
 
     const staged = status.changes.filter(isStaged)
     const stagedRows = staged.filter((c) => match(c.path, c.oldPath)).map((change) =>
-      fileRow(change.path, change.oldPath, 'staged', change.index, [
+      ({ path: change.path, row: fileRow(change.path, change.oldPath, 'staged', change.index, [
         iconAction('−', () => void run({ kind: 'unstage', path: change.path }), `Unstage ${change.path}`)
-      ]))
-    const unstageAll = bulk('− Unstage all', () => void run({ kind: 'unstage' }), 'Unstage all changes', busy || staged.length === 0)
-    sections.push(group('staged', 'Staged changes', staged.length, stagedRows, [unstageAll]))
+      ]) }))
+    const unstageAll = bulk('Unstage all', () => void run({ kind: 'unstage' }), 'Unstage all changes', busy || staged.length === 0)
+    sections.push(group('staged', 'Staged changes', staged.length, renderGitFileTree(stagedRows, collapsedFolders, Boolean(query), 'staged:'), [unstageAll]))
 
     sections.push(commitRows('commits', status.upstream ? 'Outgoing commits' : 'Recent commits',
       status.commits, status.upstream ? status.ahead : status.commits.length))
@@ -823,8 +847,11 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
 
   function iconAction(label: string, onClick: () => void, title: string): HTMLButtonElement {
     const action = button('', onClick, title)
-    action.classList.add('sc-action', label === '⟲' || label === '−' ? 'sc-action-danger' : 'sc-action-positive')
-    action.append(icon(label === '⟲' ? 'refresh-ccw' : label === '−' ? 'x' : 'file-plus', 14))
+    const glyphs: Record<string, IconName> = { Source: 'file-code', Panel: 'file-text', '⟲': 'refresh-ccw', '−': 'x', '+': 'file-plus' }
+    action.classList.add('sc-action')
+    if (label === '⟲' || label === '−') action.classList.add('sc-action-danger')
+    if (label === '+') action.classList.add('sc-action-positive')
+    action.append(icon(glyphs[label], 14))
     action.disabled = busy
     return action
   }
@@ -1323,6 +1350,8 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
     showTab: (tab: View) => showView(tab),
     get isOpen() { return !element.hidden },
     open(id: string) {
+      if (folderTreeRoot !== id) collapsedFolders.clear()
+      folderTreeRoot = id
       rootId = id
       status = null
       view = 'changes'

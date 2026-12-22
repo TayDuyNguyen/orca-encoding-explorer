@@ -79,12 +79,19 @@ html, body { height: 100%; }
 /* Explorer rows */
 .trow { position: relative; display: flex; align-items: center; gap: 6px; width: calc(100% - 8px); height: 24px;
   margin: 0 4px; border: 0; border-radius: 5px; background: none; text-align: left; padding: 0 8px 0 6px;
-  cursor: pointer; white-space: nowrap; font-size: 13px; color: var(--orca-foreground, #e6e6e6); }
+  cursor: pointer; white-space: nowrap; font-size: 13px; color: var(--orca-foreground, #e6e6e6); user-select: none; }
 .trow:hover { background: color-mix(in srgb, var(--orca-foreground, #fff) 7%, transparent); }
-.list .drop-target {
-  background: color-mix(in srgb, var(--orca-primary, #3b82f6) 22%, transparent);
-  outline: 1px solid var(--orca-ring, #3b82f6); outline-offset: -1px;
+.list .drop-target .tname, .list .drop-target .tree-root-name {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--orca-primary, #3b82f6) 24%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--orca-primary, #3b82f6) 24%, transparent);
 }
+.entry-drag-preview { position: fixed; top: 0; left: 0; z-index: 100; pointer-events: none;
+  display: flex; align-items: center; gap: 6px; width: max-content; max-width: min(240px, 90vw); padding: 4px 9px;
+  border: 1px solid var(--orca-border, #444); border-radius: 6px; background: var(--orca-popover, #252526);
+  color: var(--orca-popover-foreground, #e6e6e6); font-size: 12px; user-select: none; }
+.entry-drag-preview .ico { flex: none; color: var(--orca-primary, #85baff); }
+.entry-drag-preview .drag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trow:focus-visible { outline: 1px solid var(--orca-ring, #007fd4); outline-offset: -1px; }
 .trow.current { background: color-mix(in srgb, var(--orca-primary, #0e639c) 28%, transparent); }
 .trow.trow-selected { background: color-mix(in srgb, var(--orca-primary, #0e639c) 28%, transparent);
@@ -566,7 +573,7 @@ function renderList(): void {
       'div',
       { className: 'section tree-head', title: rootPath },
       icon(terms.length ? 'search' : 'folder-tree', 13),
-      h('span', { textContent: terms.length ? 'Matches' : lastSegment(rootPath) || 'Files' }),
+      h('span', { className: 'tree-root-name', textContent: terms.length ? 'Matches' : lastSegment(rootPath) || 'Files' }),
       gitInfo(),
       selectionCount,
       terms.length === 0 ? h('span', { className: 'end' }, git ? sourceBtn : '', git ? mrBtn : '', collapse) : ''
@@ -868,12 +875,48 @@ function treeRow(row: Row): HTMLElement {
   node.dataset.kind = row.kind
   markSelection(node)
   if (isDir) node.setAttribute('aria-expanded', String(row.open))
+  let chatDrag: { path: string; token: string; expires: number } | undefined
+  let preparingChatDrag = false
+  const prepareChatDrag = () => {
+    if (!rootId || preparingChatDrag || !orca.host.has(CHAT_DRAG_METHOD)) return
+    const path = absPath(row.path)
+    if (chatDrag?.path === path && chatDrag.expires > Date.now()) return
+    preparingChatDrag = true
+    const expires = Date.now() + 20_000
+    // Keep working on Orca releases whose generated SDK predates this method.
+    const host = orca.host as unknown as {
+      call(method: typeof CHAT_DRAG_METHOD, args: { path: string }): Promise<{ dragToken: string }>
+    }
+    void host.call(CHAT_DRAG_METHOD, { path }).then(({ dragToken }) => {
+      if (node.isConnected && typeof dragToken === 'string') chatDrag = { path, token: dragToken, expires }
+    }).catch(() => {}).finally(() => { preparingChatDrag = false })
+  }
+  node.addEventListener('pointerenter', prepareChatDrag)
+  node.addEventListener('pointerdown', prepareChatDrag)
   node.addEventListener('dragstart', (e) => {
-    if (!rootId || !e.dataTransfer) return
+    if (!rootId || !e.dataTransfer) {
+      e.preventDefault()
+      return
+    }
     draggedEntry = { root: rootId, path: row.path }
     e.dataTransfer.effectAllowed = 'copyMove'
     e.dataTransfer.setData(ENTRY_DRAG_TYPE, row.path)
-    e.dataTransfer.setData('text/plain', absPath(row.path))
+    const path = absPath(row.path)
+    e.dataTransfer.setData('text/plain', path)
+    if (chatDrag?.path === path && chatDrag.expires > Date.now()) {
+      e.dataTransfer.setData(CHAT_DRAG_TYPE, chatDrag.token)
+      chatDrag = undefined
+    }
+    const selection = document.getSelection()
+    if (selection?.anchorNode && selection.focusNode && list.contains(selection.anchorNode) && list.contains(selection.focusNode)) {
+      selection.removeAllRanges()
+    }
+    const preview = h('div', { className: 'entry-drag-preview' },
+      icon(isDir ? 'folder' : 'file', 15), h('span', { className: 'drag-name', textContent: row.name }))
+    preview.setAttribute('aria-hidden', 'true')
+    document.body.append(preview)
+    e.dataTransfer.setDragImage(preview, 12, Math.round(preview.offsetHeight / 2))
+    requestAnimationFrame(() => preview.remove())
   })
   node.addEventListener('dragend', () => finishEntryDrag())
   node.addEventListener('click', (event) => {
@@ -893,6 +936,8 @@ function treeRow(row: Row): HTMLElement {
 }
 
 const ENTRY_DRAG_TYPE = 'application/x-encoding-explorer-entry'
+const CHAT_DRAG_TYPE = 'application/x-orca-plugin-chat-file'
+const CHAT_DRAG_METHOD = 'workspace.prepareChatFileDrag'
 
 /** Highlight the folder currently under the drag, clearing the previous one. */
 function markDropTarget(target: HTMLElement | null): void {
