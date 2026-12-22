@@ -814,9 +814,13 @@ export function createMrView(opts: MrHost): MrView {
       return true
     },
     get isOpen() {
-      return isOpen
+      return !element.hidden
     },
     open() {
+      if (isOpen && folderTreeRoot === opts.rootId()) {
+        element.hidden = false
+        return
+      }
       isOpen = true
       const id = opts.rootId()
       if (folderTreeRoot !== id) collapsedFolders.clear()

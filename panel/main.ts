@@ -5,7 +5,7 @@
  * searches, folders and files is kept for the whole plugin.
  */
 import '../shared/protocol'
-import { goToLine, onAsk, onDefine, setBlameProviders, setClipboardWriter, showBinary, showFile, showMessage, viewerRoot } from '../viewer/file-viewer'
+import { captureViewerPosition, goToLine, onAsk, onDefine, restoreViewerPosition, setBlameProviders, setClipboardWriter, showBinary, showFile, showMessage, viewerRoot, type ViewerPosition } from '../viewer/file-viewer'
 import { imageMime, looksBinary } from '../viewer/binary'
 import { RecentStore, type Recent } from './explorer/recent'
 import { icon, type IconName } from '../shared/icons'
@@ -52,13 +52,9 @@ html, body { height: 100%; }
   .lev-nav button:not(.lev-quick) .ico { display: none; }
   .lev-quick span { display: none; }
 }
-@media (max-width: 699px) {
-  .pane-body.lev-reading > .files, .pane-body.lev-reading > .lev-search { display: none; }
-}
-@media (min-width: 700px) {
-  .pane-body.lev-reading > :is(.files, .lev-search):not([hidden]) {
-    flex: 0 0 clamp(220px, 30%, 330px); border-right: 1px solid var(--orca-border, #333);
-  }
+.pane-body.lev-reading.lev-sidebar-collapsed > :is(.files, .lev-search) { display: none; }
+.pane-body.lev-reading:not(.lev-sidebar-collapsed) > :is(.files, .lev-search):not([hidden]) {
+  flex: 0 0 min(42%, clamp(220px, 30%, 330px)); border-right: 1px solid var(--orca-border, #333);
 }
 .files { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .files-head { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 10px 8px; border-bottom: 1px solid var(--orca-border, #333);
@@ -208,6 +204,7 @@ html.light .section .gitinfo .count { color: #895503; }
 .viewer { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .viewer-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px;
   border-bottom: 1px solid var(--orca-border, #333); background: var(--orca-card, #252526); }
+.viewer-head .lev-sidebar-toggle { flex: none; }
 .viewer-head .crumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
 .viewer-head .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   direction: rtl; text-align: left; color: var(--orca-muted-foreground, #aaa); font-size: 12px; }
@@ -274,6 +271,7 @@ const selectionCount = h('span', { className: 'selection-count', hidden: true, r
 const selectedPaths = new Map<string, PathReference['kind']>()
 let selectionAnchor: string | null = null
 const backBtn = h('button', { type: 'button', className: 'ghost-btn', title: 'Back to the file list (Alt+← also undoes Ctrl+click jumps)' }, icon('arrow-left', 15), 'Files')
+const sidebarToggle = iconButton('panel-left', 'Hide file sidebar', 'lev-sidebar-toggle')
 const pathLabel = h('span', { className: 'path' })
 const pathIcon = h('span', { className: 'kind' })
 const editBtn = iconButton('pencil', 'Edit in Orca')
@@ -340,7 +338,7 @@ attachSuggest(filter, async (value) => matchingFolders(value), (item) => {
 
 const filesView = h(
   'div',
-  { className: 'files' },
+  { className: 'files', id: 'lev-file-sidebar' },
   h(
     'div',
     { className: 'files-head' },
@@ -355,7 +353,7 @@ const filesView = h(
 const viewerView = h(
   'div',
   { className: 'viewer', hidden: true },
-  h('div', { className: 'viewer-head' }, backBtn, h('div', { className: 'crumb' }, pathIcon, pathLabel), favoriteBtn, editBtn, reloadBtn),
+  h('div', { className: 'viewer-head' }, sidebarToggle, backBtn, h('div', { className: 'crumb' }, pathIcon, pathLabel), favoriteBtn, editBtn, reloadBtn),
   h('div', { className: 'viewer-body' }, viewerRoot)
 )
 const mrView = createMrView({
@@ -383,6 +381,9 @@ sourceBtn.addEventListener('click', () => selectSection('git'))
 
 type Section = 'files' | 'search' | 'git' | 'mr'
 let section: Section = 'files'
+let gitSection: 'git' | 'mr' = 'git'
+const tabFiles = new Map<Section, { path: string; position?: ViewerPosition }>()
+let filesScroll = 0
 type NavEntry = { root: string | null; section: Section; file: string | null; gitView?: 'changes' | 'branches' | 'history' | 'stash' }
 const navigation: NavEntry[] = []
 let navigationIndex = -1
@@ -412,7 +413,7 @@ async function navigateHistory(direction: -1 | 1): Promise<void> {
   replayingNavigation = true
   try {
     selectSection(target.section, false)
-    if (target.section === 'git' && target.gitView) sourceView.showTab(target.gitView)
+    if (target.section === 'git' && target.gitView && sourceView.currentView !== target.gitView) sourceView.showTab(target.gitView)
     if (target.file) await openFile(target.file)
     else if (target.section === 'files') renderList()
   } finally { replayingNavigation = false }
@@ -430,7 +431,10 @@ const workspaceSearch = createWorkspaceSearch({
 function navButton(name: string, glyph: IconName, target: Section): HTMLButtonElement {
   const button = h('button', { type: 'button', className: 'ghost-btn' }, icon(glyph, 14), name)
   button.setAttribute('aria-pressed', String(section === target))
-  button.onclick = () => selectSection(target)
+  button.onclick = () => {
+    const next = target === 'git' ? gitSection : target
+    if (next !== section) selectSection(next, true, true)
+  }
   return button
 }
 const filesNav = navButton('Files', 'folder-tree', 'files')
@@ -446,22 +450,53 @@ quickNav.onclick = () => {
 const workspaceToolbar = h('div', { className: 'lev-workspace' },
   h('div', { className: 'row1' }, withIcon('folder', pathInput), browseBtn, wsBtn, refreshBtn), source, folderBox)
 const paneBody = h('div', { className: 'pane-body' }, filesView, workspaceSearch.element, viewerView, sourceView.element, mrView.element)
+const wideViewer = matchMedia('(min-width: 700px)')
+let sidebarPreference: boolean | null = null
+workspaceSearch.element.id = 'lev-search-sidebar'
+
+function syncReadingSidebar(): void {
+  const hasSidebar = section === 'files' || section === 'search'
+  sidebarToggle.hidden = !hasSidebar
+  if (!hasSidebar) return
+  const expanded = sidebarPreference ?? wideViewer.matches
+  const title = `${expanded ? 'Hide' : 'Show'} ${section === 'files' ? 'file sidebar' : 'search results'}`
+  paneBody.classList.toggle('lev-sidebar-collapsed', !expanded)
+  sidebarToggle.title = title
+  sidebarToggle.setAttribute('aria-label', title)
+  sidebarToggle.setAttribute('aria-expanded', String(expanded))
+  sidebarToggle.setAttribute('aria-controls', section === 'files' ? filesView.id : workspaceSearch.element.id)
+}
+
+sidebarToggle.onclick = () => {
+  sidebarPreference = sidebarToggle.getAttribute('aria-expanded') !== 'true'
+  syncReadingSidebar()
+}
+wideViewer.addEventListener('change', syncReadingSidebar)
 document.body.append(h('div', { className: 'pane' },
   h('nav', { className: 'lev-nav', ariaLabel: 'Encoding Explorer' }, filesNav, searchNav, gitNav, promptsBtn, quickNav),
   workspaceToolbar, paneBody))
 installSearchableSelects()
 
-function selectSection(next: Section, focus = true): void {
+function selectSection(next: Section, focus = true, restoreFile = false): void {
   if ((next === 'git' || next === 'mr') && !rootId) {
     notify('Open a local folder or workspace first.', true)
     return
   }
-  if (next !== section || !viewerView.hidden) rememberNavigation({ root: rootId, section: next, file: null })
-  if (section === 'git' && next !== 'git') sourceView.close()
-  if (section === 'mr' && next !== 'mr') mrView.close()
-  if (section === 'search' && next !== 'search') workspaceSearch.cancel()
   const previous = section
+  if (next !== previous) {
+    if (previous === 'files' && list.getClientRects().length) filesScroll = list.scrollTop
+    if (!viewerView.hidden && openPath) {
+      tabFiles.set(previous, { path: openPath, position: readingFile ? undefined : captureViewerPosition() })
+    } else {
+      tabFiles.delete(previous)
+    }
+  }
+  const saved = restoreFile ? tabFiles.get(next) : undefined
+  if (next !== previous || !viewerView.hidden) rememberNavigation({ root: rootId, section: next, file: saved?.path ?? null })
+  if (next !== 'git') sourceView.element.hidden = true
+  if (next !== 'mr') mrView.element.hidden = true
   section = next
+  if (next === 'git' || next === 'mr') gitSection = next
   filesNav.setAttribute('aria-pressed', String(next === 'files'))
   searchNav.setAttribute('aria-pressed', String(next === 'search'))
   gitNav.setAttribute('aria-pressed', String(next === 'git' || next === 'mr'))
@@ -471,13 +506,23 @@ function selectSection(next: Section, focus = true): void {
   if (next === 'files') {
     void loadGit()
     renderList()
-    if (focus) filter.focus()
-  } else if (next === 'search' && focus) {
+    if (next !== previous) list.scrollTop = filesScroll
+    if (focus && !saved) filter.focus({ preventScroll: true })
+  } else if (next === 'search' && focus && !saved) {
     workspaceSearch.focus()
   } else if (next === 'git' && rootId && previous !== 'git') {
     sourceView.open(rootId)
   } else if (next === 'mr' && previous !== 'mr') {
     mrView.open()
+  }
+  if (saved?.path === openPath && pathLabel.title === saved.path && fileRevision !== null && saved.position) {
+    viewerView.hidden = false
+    paneBody.classList.add('lev-reading')
+    syncReadingSidebar()
+    restoreViewerPosition(saved.position)
+    void checkForChanges()
+  } else if (saved) {
+    void openFile(saved.path, undefined, saved.position)
   }
 }
 /** Return from merge-request preview to its parent Git view. */
@@ -1145,6 +1190,11 @@ function afterChange(op: FsOp, from: string, to: string | null, refresh = true):
         return to ? { ...file, path: moved(file.path, from, to) } : null
       })
     }
+    for (const [tab, saved] of tabFiles) {
+      if (!under(saved.path, from)) continue
+      if (to) tabFiles.set(tab, { ...saved, path: moved(saved.path, from, to) })
+      else tabFiles.delete(tab)
+    }
     if (openPath && under(openPath, from)) openPath = to ? moved(openPath, from, to) : null
   } else if (to && op === 'newFile') files = [...files, { path: to, size: 0 }]
   else if (to && op === 'duplicate') {
@@ -1628,8 +1678,14 @@ function enterRoot(id: string | null, path: string): void {
   filter.value = ''
   jumpBack.length = 0
   syncBack()
+  sourceView.close()
+  mrView.close()
   workspaceSearch.reset()
   selectSection('files', false)
+  tabFiles.clear()
+  filesScroll = 0
+  list.scrollTop = 0
+  gitSection = 'git'
 }
 
 /** Follows the workspace focused in Orca; an unchanged focus keeps the list and the open file. */
@@ -1799,7 +1855,7 @@ function base64ToBytes(data: string, target: Uint8Array, at: number): number {
 }
 
 /** Open a file in the viewer; stale replies are dropped if another file or folder was opened meanwhile. */
-async function openFile(path: string, updatedRevision?: string): Promise<boolean> {
+async function openFile(path: string, updatedRevision?: string, position?: ViewerPosition): Promise<boolean> {
   if (!rootId) return false
   if (updatedRevision === undefined && (viewerView.hidden || openPath !== path)) rememberNavigation({ root: rootId, section, file: path })
   const id = rootId
@@ -1817,6 +1873,7 @@ async function openFile(path: string, updatedRevision?: string): Promise<boolean
   }
   viewerView.hidden = false
   paneBody.classList.add('lev-reading')
+  syncReadingSidebar()
   // Folder muted, file name bold; the label is right-to-left so a long path keeps the name visible.
   const cut = path.lastIndexOf('/')
   pathLabel.replaceChildren(cut >= 0 ? `${path.slice(0, cut + 1)}` : '', h('b', { textContent: path.slice(cut + 1) }))
@@ -1841,12 +1898,14 @@ async function openFile(path: string, updatedRevision?: string): Promise<boolean
     const dot = name.lastIndexOf('.')
     const data = bytes.subarray(0, filled)
     // No text encoding: images are drawn, anything else opens as a hex dump.
-    if (looksBinary(data) || imageMime(data)) {
+    if (/\.(?:xlsx|xlsm)$/i.test(name) || looksBinary(data) || imageMime(data)) {
       showBinary(data, name, updatedRevision !== undefined)
+      if (position) restoreViewerPosition(position)
       return false
     }
     // No suffix: pass the whole name so Dockerfile, Makefile and the like still get highlighted.
     showFile(data, dot > 0 ? name.slice(dot + 1) : name, name, updatedRevision !== undefined)
+    if (position) restoreViewerPosition(position)
     return true
   } catch (err) {
     if (active()) {

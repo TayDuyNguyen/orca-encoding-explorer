@@ -30,6 +30,8 @@ import {
 } from './highlight/highlight'
 import { findMatches, type Match, type SearchOptions, parseLineTarget } from './search'
 import { renderMarkdown } from './markdown/markdown'
+import { buildHtmlPreview } from './html-preview'
+import { createTablePreview } from './spreadsheet/table-view'
 import { findMarkdownMatches } from './markdown/markdown-search'
 import { HEX_PAGE_BYTES, dataUrl, hexDump, imageFormat, imageMime } from './binary'
 import { icon, type IconName } from '../shared/icons'
@@ -40,6 +42,8 @@ const LINE_HEIGHT = 20
 const OVERSCAN = 30
 // The source view virtualizes its lines. A preview puts the whole document in the DOM.
 const MAX_PREVIEW_BYTES = 1024 * 1024
+const MAX_HTML_PREVIEW_BYTES = 8 * 1024 * 1024
+const MAX_TABLE_PREVIEW_BYTES = 8 * 1024 * 1024
 
 // ---------------------------------------------------------------------------------------------
 // Styles: colors come from Orca's --orca-* variables; syntax colors switch on html.light/.dark.
@@ -152,6 +156,7 @@ html.light .row.selected .ln { color: #0369a1; }
 .markdown-mode { display: inline-flex; gap: 2px; }
 .markdown-mode button { padding-inline: 8px; }
 .markdown-pane { flex: 1; min-width: 0; overflow: auto; }
+.html-preview { flex: 1; min-width: 0; width: 100%; border: 0; background: white; color-scheme: light; }
 .binary-mode { display: inline-flex; gap: 2px; }
 .binary-mode button { padding-inline: 8px; }
 .binary-pane { flex: 1; min-width: 0; overflow: auto; outline: none; }
@@ -381,6 +386,10 @@ const markdownBody = el('article', { className: 'markdown-body' })
 const markdownPane = el('div', {
   className: 'markdown-pane', hidden: true, tabIndex: 0, role: 'region', ariaLabel: 'Markdown preview'
 }, markdownBody)
+const htmlPreview = el('iframe', { className: 'html-preview', hidden: true, title: 'HTML preview' })
+htmlPreview.setAttribute('sandbox', '')
+htmlPreview.referrerPolicy = 'no-referrer'
+const tablePreview = createTablePreview()
 const binaryImg = el('img', { alt: '' })
 const binaryImage = el('div', { className: 'binary-image', title: 'Click to switch between fit and actual size' }, binaryImg)
 const hexNote = el('div', { className: 'binary-note' })
@@ -390,7 +399,7 @@ const hexBox = el('div', { className: 'hexdump' }, hexNote, hexPre, hexMore)
 const binaryPane = el('div', {
   className: 'binary-pane', hidden: true, tabIndex: 0, role: 'region', ariaLabel: 'File contents'
 }, binaryImage, hexBox)
-const viewWrap = el('div', { className: 'view-wrap' }, view, ruler, markdownPane, binaryPane)
+const viewWrap = el('div', { className: 'view-wrap' }, view, ruler, markdownPane, htmlPreview, binaryPane, tablePreview.element)
 const imageBtn = el('button', { type: 'button', ariaPressed: 'true' }, 'Image')
 const hexBtn = el('button', { type: 'button', ariaPressed: 'false' }, 'Hex')
 const binaryMode = el('div', {
@@ -515,6 +524,9 @@ type ViewState = {
   selected: number | null
   byteRanges: Array<[number, number]> | null
   markdown: boolean
+  html: boolean
+  table: boolean
+  tableLoaded: boolean
   previewFailed: boolean
 }
 
@@ -770,6 +782,9 @@ function load(bytes: Uint8Array, fileType: string | undefined, preview: boolean)
     selected: previousSelected,
     byteRanges: null,
     markdown: languageForFileType(fileType) === 'markdown',
+    html: /^(?:html?|xhtml)$/i.test(fileType ?? ''),
+    table: /^(?:csv|tsv|tab|psv)$/i.test(fileType ?? ''),
+    tableLoaded: false,
     previewFailed: false
   }
   encSelect.options[0].textContent = `Auto (${encodingLabel(detection.encoding)})`
@@ -778,7 +793,7 @@ function load(bytes: Uint8Array, fileType: string | undefined, preview: boolean)
 }
 
 /** Decodes the bytes again with the current encoding and rebuilds lines, sizes, search and status. Called after a new file or an encoding change. */
-function redecode(preview = !markdownPane.hidden): void {
+function redecode(preview = previewOpen()): void {
   if (!state) return
   const decoded = decode(state.bytes, state.encoding)
   const { lines, eol } = splitLines(decoded.text)
@@ -789,6 +804,9 @@ function redecode(preview = !markdownPane.hidden): void {
   state.byteRanges = null
   state.previewFailed = false
   markdownBody.replaceChildren()
+  htmlPreview.removeAttribute('srcdoc')
+  tablePreview.clear()
+  state.tableLoaded = false
   if (state.selected !== null && state.selected >= lines.length) state.selected = null
   state.states = lineStates(lines, state.language)
   let maxCols = 0
@@ -811,13 +829,27 @@ function rehighlight(): void {
   render()
 }
 
-/** Switches between the Markdown preview and the source view; the preview is rendered once, on first use, and falls back to source if rendering fails or the file is too large. */
+function previewOpen(): boolean {
+  return !markdownPane.hidden || !htmlPreview.hidden || !tablePreview.element.hidden
+}
+
+/** Builds a document preview when it is first opened. */
 function setPreview(active: boolean): void {
-  const available = state?.markdown && state.bytes.length <= MAX_PREVIEW_BYTES
-  if (state && active && available && markdownBody.childNodes.length === 0) {
+  const available = state && ((state.markdown && state.bytes.length <= MAX_PREVIEW_BYTES) ||
+    (state.html && state.bytes.length <= MAX_HTML_PREVIEW_BYTES) ||
+    (state.table && state.bytes.length <= MAX_TABLE_PREVIEW_BYTES))
+  if (state && active && available) {
     try {
-      const html = renderMarkdown(state.text)
-      markdownBody.innerHTML = html || '<p class="empty">Empty file</p>'
+      if (state.html && !htmlPreview.hasAttribute('srcdoc')) htmlPreview.srcdoc = buildHtmlPreview(state.text)
+      if (state.table && !state.tableLoaded) {
+        state.tableLoaded = true
+        const type = state.fileType?.toLowerCase()
+        const delimiter = type === 'tsv' || type === 'tab' ? '\t' : type === 'psv' ? '|' : undefined
+        void tablePreview.load({ text: state.text, delimiter })
+      }
+      if (state.markdown && markdownBody.childNodes.length === 0) {
+        markdownBody.innerHTML = renderMarkdown(state.text) || '<p class="empty">Empty file</p>'
+      }
       state.previewFailed = false
     } catch {
       state.previewFailed = true
@@ -825,21 +857,25 @@ function setPreview(active: boolean): void {
   }
   const visible = Boolean(active && available && !state?.previewFailed)
   markdownMode.hidden = !available
+  markdownMode.setAttribute('aria-label', state?.table ? 'Table view' : state?.html ? 'HTML view' : 'Markdown view')
+  previewBtn.textContent = state?.table ? 'Table' : 'Preview'
   previewBtn.setAttribute('aria-pressed', String(visible))
   sourceBtn.setAttribute('aria-pressed', String(!visible))
-  markdownPane.hidden = !visible
+  markdownPane.hidden = !visible || !state?.markdown
+  htmlPreview.hidden = !visible || !state?.html
+  tablePreview.element.hidden = !visible || !state?.table
   view.hidden = ruler.hidden = langPick.hidden = hex.hidden = visible
-  searchBar.hidden = !state
+  searchBar.hidden = !state || !htmlPreview.hidden || !tablePreview.element.hidden
 }
 
 previewBtn.addEventListener('click', () => {
-  if (!markdownPane.hidden) return
+  if (previewOpen()) return
   setPreview(true)
   runSearch()
   updateNotice()
 })
 sourceBtn.addEventListener('click', () => {
-  if (markdownPane.hidden) return
+  if (!previewOpen()) return
   setPreview(false)
   runSearch()
 })
@@ -1357,9 +1393,15 @@ function updateNotice(): void {
   if (!state) return
   const { invalid, encoding, detection } = state
   const parts: string[] = []
-  if (state.previewFailed) parts.push('Could not render the Markdown preview. Showing source.')
+  if (state.previewFailed) parts.push(`Could not render the ${state.html ? 'HTML' : 'Markdown'} preview. Showing source.`)
   if (state.markdown && state.bytes.length > MAX_PREVIEW_BYTES) {
     parts.push('Markdown files over 1 MiB open in Source view.')
+  }
+  if (state.html && state.bytes.length > MAX_HTML_PREVIEW_BYTES) {
+    parts.push('HTML files over 8 MiB open in Source view.')
+  }
+  if (state.table && state.bytes.length > MAX_TABLE_PREVIEW_BYTES) {
+    parts.push('Delimited files over 8 MiB open in Source view.')
   }
   if (invalid > 0) {
     parts.push(`${invalid} character(s) cannot be decoded as ${encodingLabel(encoding)} and show as �. Try another encoding.`)
@@ -1469,7 +1511,7 @@ const block = (className: string, ...children: Array<Node | string>): HTMLDivEle
 /** Marks and scrolls to a 0-based line, switching back to the source view if the preview was open. */
 function jumpToLine(index: number): void {
   if (!state) return
-  const wasPreview = !markdownPane.hidden
+  const wasPreview = previewOpen()
   if (wasPreview) setPreview(false)
   closeDialog()
   state.selected = index
@@ -1612,12 +1654,41 @@ saveBtn.addEventListener('click', async () => {
 // ---------------------------------------------------------------------------------------------
 let currentName: string | null = null
 
+export type ViewerPosition = {
+  mode: 'source' | 'preview' | 'binary'
+  top: number
+  left: number
+  selected: number | null
+}
+
+export function captureViewerPosition(): ViewerPosition {
+  const mode = !binaryPane.hidden ? 'binary' : previewOpen() ? 'preview' : 'source'
+  const pane = !tablePreview.element.hidden ? tablePreview.scroll : mode === 'binary' ? binaryPane : mode === 'preview' ? markdownPane : view
+  return { mode, top: pane.scrollTop, left: pane.scrollLeft, selected: state?.selected ?? null }
+}
+
+export function restoreViewerPosition(position: ViewerPosition): void {
+  if (binaryIsWorkbook) setHex(position.mode === 'binary')
+  if (state) {
+    const preview = position.mode === 'preview'
+    if (preview !== previewOpen()) {
+      setPreview(preview)
+      runSearch(false)
+    }
+    state.selected = position.selected !== null && position.selected < state.lines.length ? position.selected : null
+  }
+  const pane = !tablePreview.element.hidden ? tablePreview.scroll : !binaryPane.hidden ? binaryPane : !markdownPane.hidden ? markdownPane : view
+  pane.scrollTop = position.top
+  pane.scrollLeft = position.left
+  render()
+}
+
 /** Shows a file's raw bytes. `name` (file name only) is used for the converted copy's name. */
 export function showFile(bytes: Uint8Array, fileType: string | undefined, name?: string, preserveView = false): void {
   leaveBinary()
   const sameFile = name !== undefined && name === currentName
   currentName = name ?? null
-  const preview = !preserveView || !state || !markdownPane.hidden
+  const preview = !preserveView || !state || previewOpen()
   const previewScroll = markdownPane.scrollTop
   if (!sameFile) {
     if (state) state.selected = null
@@ -1642,6 +1713,8 @@ export function showMessage(text: string): void {
   state = null
   clearPreviewHighlights()
   markdownBody.replaceChildren()
+  htmlPreview.removeAttribute('srcdoc')
+  tablePreview.clear()
   setPreview(false)
   inner.style.height = ''
   inner.style.minWidth = ''
@@ -1657,11 +1730,16 @@ export function showMessage(text: string): void {
 let binaryBytes: Uint8Array | null = null
 let binaryShown = 0
 let preferHex = false
+let binaryIsWorkbook = false
+let binaryTableLoaded = false
 
 /** Puts the text controls back after a binary file. */
 function leaveBinary(): void {
   if (binaryPane.hidden && binaryMode.hidden) return
   binaryBytes = null
+  binaryIsWorkbook = binaryTableLoaded = false
+  tablePreview.element.hidden = true
+  tablePreview.clear()
   binaryImg.removeAttribute('src')
   hexPre.textContent = ''
   binaryPane.hidden = binaryMode.hidden = true
@@ -1686,11 +1764,17 @@ function appendHex(): void {
 /** Switches between the image and the hex dump; a file that is not an image always shows hex. */
 function setHex(hex: boolean): void {
   const hasImage = binaryImg.hasAttribute('src')
-  const showHex = hex || !hasImage
+  const showHex = hex || (!hasImage && !binaryIsWorkbook)
   imageBtn.setAttribute('aria-pressed', String(!showHex))
   hexBtn.setAttribute('aria-pressed', String(showHex))
-  binaryImage.hidden = showHex
+  binaryImage.hidden = showHex || binaryIsWorkbook
   hexBox.hidden = !showHex
+  binaryPane.hidden = binaryIsWorkbook && !showHex
+  tablePreview.element.hidden = !binaryIsWorkbook || showHex
+  if (binaryIsWorkbook && !showHex && !binaryTableLoaded && binaryBytes) {
+    binaryTableLoaded = true
+    void tablePreview.load({ bytes: binaryBytes })
+  }
   if (showHex && binaryShown === 0) appendHex()
 }
 
@@ -1700,6 +1784,7 @@ function setHex(hex: boolean): void {
  */
 export function showBinary(bytes: Uint8Array, name: string, preserveView = false): void {
   const sameFile = preserveView && name === currentName
+  const previousModeIsHex = !binaryPane.hidden
   const scroll = binaryPane.scrollTop
   state = null
   clearPreviewHighlights()
@@ -1708,7 +1793,10 @@ export function showBinary(bytes: Uint8Array, name: string, preserveView = false
   inner.replaceChildren()
   notice.hidden = true
   count.textContent = ''
-  view.hidden = ruler.hidden = markdownPane.hidden = markdownMode.hidden = true
+  view.hidden = ruler.hidden = markdownPane.hidden = htmlPreview.hidden = markdownMode.hidden = true
+  htmlPreview.removeAttribute('srcdoc')
+  tablePreview.clear()
+  binaryTableLoaded = false
   langPick.hidden = searchBar.hidden = encPick.hidden = convertBtn.hidden = true
   binaryPane.hidden = false
   binaryBytes = bytes
@@ -1716,8 +1804,13 @@ export function showBinary(bytes: Uint8Array, name: string, preserveView = false
   hexPre.textContent = ''
   binaryImage.classList.remove('actual')
   const mime = imageMime(bytes)
-  binaryMode.hidden = !mime
-  const items = [mime ? `${imageFormat(mime)} image` : 'Binary file', formatBytes(bytes.length)]
+  const workbook = /\.(?:xlsx|xlsm)$/i.test(name)
+  binaryIsWorkbook = workbook && bytes.length <= MAX_TABLE_PREVIEW_BYTES
+  binaryMode.hidden = !mime && !binaryIsWorkbook
+  binaryMode.setAttribute('aria-label', binaryIsWorkbook ? 'Workbook view' : 'Binary view')
+  imageBtn.textContent = binaryIsWorkbook ? 'Table' : 'Image'
+  const items = [workbook ? 'Excel workbook' : mime ? `${imageFormat(mime)} image` : 'Binary file', formatBytes(bytes.length)]
+  if (workbook && !binaryIsWorkbook) items.push('Workbook preview is limited to 8 MiB')
   const size = el('span')
   status.replaceChildren(...items.map((t) => el('span', { textContent: t })), size)
   if (mime) {
@@ -1736,7 +1829,7 @@ export function showBinary(bytes: Uint8Array, name: string, preserveView = false
   } else {
     binaryImg.removeAttribute('src')
   }
-  setHex(preferHex)
+  setHex(binaryIsWorkbook ? sameFile && previousModeIsHex : preferHex)
   binaryPane.scrollTop = sameFile ? scroll : 0
 }
 

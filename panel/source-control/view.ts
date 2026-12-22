@@ -52,10 +52,8 @@ style.textContent = `
 .sc-graph circle { stroke: var(--orca-background, #202020); stroke-width: 2; }
 .sc-ref-chip { display: inline-block; margin: 1px 4px 1px 0; padding: 1px 5px; border: 1px solid var(--orca-border, #444); border-radius: 8px; font-size: 11px; color: var(--orca-foreground, inherit); }
 .sc-stash-section .acts { display: flex; flex-wrap: wrap; gap: 4px; }
-@media (max-width: 699px) { .sc-body.sc-reading > .sc-list, .sc-sash { display: none !important; } }
-@media (min-width: 700px) {
-  .sc-body.sc-reading > .sc-list { flex: 0 0 var(--sc-list-width, 50%); }
-}
+.sc-body.sc-reading > .sc-list { flex: 0 0 var(--sc-list-width, 50%); }
+.sc-body.sc-reading.sc-list-collapsed > .sc-list { display: none; }
 .sc-sash { flex: 0 0 6px; cursor: col-resize; background: var(--orca-border, #333); }
 .sc-sash:hover, .sc-sash:focus-visible { background: var(--orca-primary, #6295d6); outline: none; }
 .sc-head strong, .sc-path, .sc-group-head summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -101,6 +99,8 @@ style.textContent = `
 .sc-note { overflow-wrap: anywhere; white-space: pre-wrap; }
 .sc [role="alert"] { color: var(--orca-destructive, #f66); }
 .sc-diff { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
+.sc-diff-toolbar { position: sticky; top: 0; left: 0; z-index: 1; display: flex; align-items: center;
+  gap: 5px; padding: 2px 0 4px; background: var(--orca-background, #202020); }
 .sc-diff-file { margin: 14px 0 5px; padding: 6px 8px; max-width: min(900px, calc(100vw - 40px)); font-weight: 600; color: #75b6ff;
   background: color-mix(in srgb, #75b6ff 10%, transparent); border-left: 2px solid #75b6ff;
   overflow-wrap: anywhere; scroll-margin-top: 8px; }
@@ -402,6 +402,7 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
   form.append(repository, remoteRow, message, amendLabel, actions, destination)
 
   const list = div('sc-list')
+  list.id = 'sc-changes-sidebar'
   const filterBox = div('sc-filter')
   const filter = document.createElement('input')
   filter.type = 'search'
@@ -414,7 +415,9 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
   const diff = div('sc-diff')
   diff.hidden = true
   const stashPanel = div('sc-list sc-stash-section')
+  stashPanel.id = 'sc-stash-sidebar'
   const refsPanel = div('sc-list')
+  refsPanel.id = 'sc-refs-sidebar'
   const refFilter = document.createElement('input')
   refFilter.type = 'search'
   refFilter.className = 'sc-stash-search'
@@ -423,6 +426,14 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
   refFilter.oninput = renderRefs
   refsPanel.append(refScope, refFilter, refRows)
   const body = div('sc-body')
+  const wideDiff = matchMedia('(min-width: 700px)')
+  let diffSidebarPreference: boolean | null = null
+  const diffSidebarToggle = button('', () => {
+    diffSidebarPreference = diffSidebarToggle.getAttribute('aria-expanded') !== 'true'
+    syncDiffSidebar()
+  })
+  diffSidebarToggle.classList.add('sc-action')
+  diffSidebarToggle.append(icon('panel-left', 15))
   const sash = div('sc-sash')
   sash.hidden = true
   sash.tabIndex = 0
@@ -494,6 +505,20 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
   const errorText = (error: unknown) =>
     error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error)
 
+  function syncDiffSidebar() {
+    const expanded = diffSidebarPreference ?? wideDiff.matches
+    const sidebar = view === 'stash' ? stashPanel : view === 'changes' ? list : refsPanel
+    const label = view === 'history' ? 'commit list' : view === 'branches' ? 'branch list' : view === 'stash' ? 'stash list' : 'changed files'
+    const title = `${expanded ? 'Hide' : 'Show'} ${label}`
+    diffSidebarToggle.title = title
+    diffSidebarToggle.setAttribute('aria-label', title)
+    diffSidebarToggle.setAttribute('aria-expanded', String(expanded))
+    diffSidebarToggle.setAttribute('aria-controls', sidebar.id)
+    body.classList.toggle('sc-list-collapsed', !expanded)
+    sash.hidden = diff.hidden || !expanded
+  }
+  wideDiff.addEventListener('change', syncDiffSidebar)
+
   function updateView() {
     const resolving = !conflict.element.hidden
     head.hidden = tabs.hidden = body.hidden = resolving
@@ -502,8 +527,8 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
     stashPanel.hidden = view !== 'stash'
     refsPanel.hidden = view !== 'branches' && view !== 'history'
     historyFiles.hidden = view !== 'history' || diff.hidden || historyFiles.options.length === 0
-    sash.hidden = diff.hidden
     body.classList.toggle('sc-reading', !diff.hidden)
+    syncDiffSidebar()
     for (const [key, item] of tabButtons) item.setAttribute('aria-pressed', String(view === key))
   }
 
@@ -1216,13 +1241,14 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
     content.textContent = 'Loading diff…'
     const heading = div('sc-note')
     heading.textContent = label
-    const header: HTMLElement[] = [button('← ' + (view === 'stash' ? 'Stash' : view === 'history' ? 'History' : 'Changes'), hideDiff)]
+    const toolbar = div('sc-diff-toolbar')
+    toolbar.append(diffSidebarToggle, button('← ' + (view === 'stash' ? 'Stash' : view === 'history' ? 'History' : 'Changes'), hideDiff))
     if ('path' in selection && !('commit' in selection)) {
       const path = selection.path
-      header.push(button('✎ Edit file', () => void openEditor(path), `Open ${path} in Orca’s editor`))
+      toolbar.append(button('✎ Edit file', () => void openEditor(path), `Open ${path} in Orca’s editor`))
     }
     historyFiles.replaceChildren()
-    diff.replaceChildren(...header, heading, content)
+    diff.replaceChildren(toolbar, heading, content)
     diff.hidden = false
     updateView()
     try {
@@ -1350,6 +1376,10 @@ export function createSourceView(onBack: () => void, onMr: () => void, onNavigat
     showTab: (tab: View) => showView(tab),
     get isOpen() { return !element.hidden },
     open(id: string) {
+      if (rootId === id) {
+        element.hidden = false
+        return
+      }
       if (folderTreeRoot !== id) collapsedFolders.clear()
       folderTreeRoot = id
       rootId = id
