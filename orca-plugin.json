@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "encoding-explorer",
   "name": "Encoding Explorer",
-  "version": "1.10.5",
+  "version": "1.10.6",
   "description": "Read Japanese text in Orca, from supplier CSVs to mixed-encoding source trees. Auto-detect CP932, Shift-JIS and Unicode, search decoded text across a workspace, and preview a UTF-8 conversion before saving a new copy. Browse local folders, review Git history, blame, stashes and merge conflicts, or ask AI about selected code from the same panel.",
   "homepage": "https://github.com/TayDuyNguyen/orca-encoding-explorer",
   "cover": {

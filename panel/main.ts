@@ -548,12 +548,20 @@ let rootPath = ''
 let follow = true
 let locationRequest = 0
 let openingPath = false
+let restoringLocation = true
 // Recent searches and files live in the plugin's own local storage when it is granted.
 const panelStorage = typeof orca.storage?.get === 'function'
   ? { get: (k: string) => orca.storage.get(k), set: (k: string, v: Recent) => orca.storage.set(k, v) }
   : null
 const recent = new RecentStore(panelStorage)
 const favorites = new RecentStore(panelStorage, 'favorites')
+const ACTIVE_FOLDER_KEY = 'active-local-folder'
+let pendingLocationSave = Promise.resolve()
+
+function saveActiveFolder(path: string | null): void {
+  if (!orca.storage?.set) return
+  pendingLocationSave = pendingLocationSave.then(() => orca.storage.set(ACTIVE_FOLDER_KEY, path)).catch(() => {})
+}
 
 /** Human-readable file size (B, KB or MB). */
 const formatSize = (n: number): string =>
@@ -1722,7 +1730,7 @@ async function loadCurrent(force = false): Promise<void> {
 }
 
 /** Opens a typed or remembered folder (or the folder of a file) and stops following Orca. */
-async function openFolder(input: string, file: string | null = null): Promise<void> {
+async function openFolder(input: string, file: string | null = null, restore = false): Promise<void> {
   if (!input.trim()) return
   const previousSection = section
   const previousGitView = sourceView.currentView
@@ -1730,9 +1738,10 @@ async function openFolder(input: string, file: string | null = null): Promise<vo
   openingPath = true
   pathInput.value = input
   try {
-    const opened = await orca.plugin.request('lev.open', { path: input })
+    const opened = await orca.plugin.request('lev.open', restore ? { path: input, restore: true } : { path: input })
     if (request !== locationRequest) return
     follow = false
+    saveActiveFolder(opened.root.path)
     const sameRoot = rootId === opened.root.id && files.length > 0
     if (!sameRoot) enterRoot(opened.root.id, opened.root.path)
     else selectSection('files', false)
@@ -1969,6 +1978,7 @@ browseBtn.addEventListener('click', async () => {
 })
 wsBtn.addEventListener('click', () => {
   follow = true
+  saveActiveFolder(null)
   void loadCurrent(true)
 })
 pathInput.addEventListener('keydown', (e) => {
@@ -1982,7 +1992,7 @@ pathInput.addEventListener('keydown', (e) => {
 })
 pathInput.addEventListener('input', () => pathInput.removeAttribute('aria-invalid'))
 // Orca tells the panel when the focused workspace changes; reload only when it really moved.
-orca.on('workspace.changed', () => void loadCurrent())
+orca.on('workspace.changed', () => { if (!restoringLocation) void loadCurrent() })
 filter.addEventListener('input', renderList)
 filter.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
@@ -2112,4 +2122,15 @@ void favorites.load().then(() => {
   renderFavorites(!filter.value.trim())
   syncFavorite()
 })
-void loadCurrent(true)
+async function restoreActiveFolder(): Promise<void> {
+  const request = locationRequest
+  const saved = await orca.storage?.get(ACTIVE_FOLDER_KEY).catch(() => null)
+  if (request !== locationRequest) return
+  if (typeof saved === 'string' && saved.length > 0 && saved.length <= 4096) {
+    await openFolder(saved, null, true)
+    // A newer folder selection or Home click owns the panel now.
+    if (locationRequest !== request + 1 || !follow) return
+  }
+  await loadCurrent(true)
+}
+void restoreActiveFolder().finally(() => { restoringLocation = false })

@@ -4,7 +4,7 @@
  * Source Control delegates Git operations, including a user-initiated push, to Git.
  *
  * Two kinds of root are served: the workspace focused in Orca (checked on every call), and a local
- * folder the user typed into the panel (`lev.open`), registered under an id for this session. The
+ * folder the user opened in the panel (`lev.open`), registered in plugin storage. The
  * panel names a root by id. Every file inside a root is served, hidden ones included, as Orca's
  * explorer shows them; anything that resolves outside the root (`..`, absolute paths, symlinks)
  * is refused.
@@ -685,10 +685,32 @@ async function askTerminal(orca: OrcaWorkerApi, id: string, prompt: string): Pro
   return { accepted, focused }
 }
 
-/** A folder opened by path this session, or else the focused workspace: any other id is refused. */
+const OPEN_FOLDERS_KEY = 'opened-local-folders'
+const MAX_SAVED_FOLDERS = 10
+
+async function savedFolders(orca: OrcaWorkerApi): Promise<string[]> {
+  const { value } = await orca.host.call('storage.get', { key: OPEN_FOLDERS_KEY })
+  return Array.isArray(value)
+    ? value.filter((path): path is string => typeof path === 'string' && path.length <= 4096 && isAbsolute(path)).slice(0, MAX_SAVED_FOLDERS)
+    : []
+}
+
+/** An explicitly opened folder, or else the focused workspace. */
 async function focusedRoot(orca: OrcaWorkerApi, rootId: string, opened: Map<string, Root>): Promise<Root> {
   const typed = typeof rootId === 'string' ? opened.get(rootId) : undefined
   if (typed) return typed
+  if (typeof rootId === 'string' && rootId.startsWith('dir:')) {
+    const folder = rootId.slice(4)
+    const saved: string[] = await savedFolders(orca).catch(() => [])
+    if (saved.includes(folder)) {
+      const result = await openPath(folder).catch(() => null)
+      if (result?.root.id === rootId && result.file === null) {
+        opened.set(rootId, result.root)
+        return result.root
+      }
+    }
+    throw refuse('not_permitted', 'The selected folder is no longer available. Choose a folder to continue.')
+  }
   const { root } = await currentRoot(orca)
   if (!root || root.id !== rootId) {
     throw refuse('not_permitted', 'Only the workspace focused in Orca can be read. Reopen the panel.')
@@ -757,11 +779,26 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
     throw refuse('invalid_params', 'Pick a chat or an agent.')
   })
 
-  // Folders the user opened by path, for this worker session only.
+  // Cache active roots and save explicitly opened folders for the next worker.
   const opened = new Map<string, Root>()
-  orca.panels.handle('lev.open', async ({ path }) => {
+  let pendingFolderSave = Promise.resolve()
+  orca.panels.handle('lev.open', async ({ path, restore }) => {
+    if (restore === true) {
+      if (typeof path !== 'string') throw refuse('invalid_params', 'A saved folder path is required.')
+      return { root: await focusedRoot(orca, `dir:${path}`, opened), file: null }
+    }
     const result = await openPath(path)
     opened.set(result.root.id, result.root)
+    const folder = result.root.path
+    if (folder.length <= 4096) {
+      pendingFolderSave = pendingFolderSave.then(async () => {
+        const saved = await savedFolders(orca)
+        if (saved[0] === folder) return
+        const value = [folder, ...saved.filter((item) => item !== folder)].slice(0, MAX_SAVED_FOLDERS)
+        await orca.host.call('storage.set', { key: OPEN_FOLDERS_KEY, value })
+      }).catch(() => {})
+      await pendingFolderSave
+    }
     return result
   })
 

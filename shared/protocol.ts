@@ -37,9 +37,9 @@ declare module 'orca' {
     'lev.current': {
       output: CurrentRoot
     }
-    /** Opens a local folder (or the folder of a file) by absolute path, for this session. */
+    /** Opens a local folder or restores an already registered canonical folder from storage. */
     'lev.open': {
-      input: { path: string }
+      input: { path: string; restore?: true }
       output: OpenedRoot
     }
     /** One page of the files under a root (focused workspace or opened folder) (relative paths, `/` separated). */

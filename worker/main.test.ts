@@ -54,6 +54,35 @@ const hostFocused = (root: string, other: string, focus: string | null) =>
     }
   })
 
+test('a manually opened folder can still be read after worker reload', async () => {
+  const fx = await fixture()
+  const host = hostFor(fx.root)
+  let worker = await mountWorker(main, { host })
+  try {
+    const folder = join(fx.root, 'SRC')
+    const opened = (await worker.request('lev.open', { path: folder })) as { root: { id: string; path: string }; file: null }
+    const read = () => worker.request('lev.read', { rootId: opened.root.id, path: 'basPublic.BAS', offset: 0 })
+    const before = await read()
+    await worker.deactivate()
+    worker = await mountWorker(main, { host })
+
+    assert.deepEqual(await read(), before)
+    assert.deepEqual(await worker.request('lev.open', { path: opened.root.path, restore: true }), opened)
+    for (const call of [
+      () => worker.request('lev.open', { path: fx.outside, restore: true }),
+      () => worker.request('lev.read', { rootId: `dir:${fx.outside}`, path: 'secret.txt', offset: 0 }),
+      () => worker.request('lev.read', { rootId: opened.root.id, path: '../notes.md', offset: 0 })
+    ]) {
+      let refused = false
+      try { await call() } catch { refused = true }
+      assert.ok(refused, 'restoring a folder must not grant access to other paths')
+    }
+  } finally {
+    await worker.deactivate()
+    await fx.done()
+  }
+})
+
 test('file revision matches the bytes read and changes after an equal-size replacement', async () => {
   const fx = await fixture()
   const worker = await mountWorker(main, { host: hostFor(fx.root) })
