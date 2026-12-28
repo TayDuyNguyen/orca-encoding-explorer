@@ -185,7 +185,7 @@ async function loadAgents(): Promise<void> {
   targetSelect.replaceChildren()
   none.hidden = true
   try {
-    const { agents } = await orca.plugin.request('lev.agents', undefined)
+    const { agents, chatError } = await orca.plugin.request('lev.agents', undefined)
     const here = agents.filter((a) => a.inFocus)
     const other = agents.filter((a) => !a.inFocus)
     /** Adds an optgroup of agents to the dropdown; empty groups are skipped. */
@@ -202,6 +202,10 @@ async function loadAgents(): Promise<void> {
       none.hidden = false
       none.textContent =
         'No Orca chat or AI agent is open. Open a chat (or start Claude Code, Codex, … in a terminal) and press ↻; until then Enter copies the question and context to paste anywhere.'
+    }
+    if (chatError) {
+      none.hidden = false
+      none.textContent = `Could not list open chats: ${chatError}`
     }
   } catch (err) {
     none.hidden = false

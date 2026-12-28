@@ -85,22 +85,29 @@ export async function listFiles(rootPath: string): Promise<{ files: Array<{ path
 /** Most entries one folder answers with (an answer may be at most 1 MiB). */
 export const MAX_DIR_ENTRIES = 10000
 
-/** Resolves a folder inside `rootPath` (`''` is the root itself), following symlinks. */
+/** True when `path` is `base` or lies under it (both absolute). */
+function isWithin(base: string, path: string): boolean {
+  const rel = relative(base, path)
+  return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)
+}
+
+/**
+ * Resolves a folder whose path stays inside `rootPath` (`''` is the root itself). Linked folders
+ * are followed, even to a target outside the workspace, so they can be browsed.
+ */
 async function safeDir(rootPath: string, relPath: string): Promise<string> {
   if (typeof relPath !== 'string' || isAbsolute(relPath) || relPath.includes('\0')) {
     throw refuse('invalid_params', 'A relative folder path is required.')
   }
   const rootReal = await realpath(resolve(rootPath))
   if (relPath === '') return rootReal
-  let real: string
+  const path = resolve(rootReal, relPath)
+  if (!isWithin(rootReal, path)) throw refuse('not_permitted', 'The folder is outside the workspace.')
   try {
-    real = await realpath(resolve(rootReal, relPath))
+    return await realpath(path)
   } catch {
     throw refuse('invalid_params', 'Folder not found.')
   }
-  const rel = relative(rootReal, real)
-  if (rel.startsWith('..') || isAbsolute(rel)) throw refuse('not_permitted', 'The folder is outside the workspace.')
-  return real
 }
 
 /**
@@ -136,20 +143,26 @@ export async function listDir(
   return { entries: out, truncated: entries.length > out.length && out.length >= MAX_DIR_ENTRIES }
 }
 
-/** Resolves `relPath` inside `rootPath`, following symlinks, or throws `not_permitted`. */
+/**
+ * Resolves a file for reading. Its path must stay inside `rootPath`; linked folders are followed,
+ * but a file that is itself a link out of its folder and the workspace is refused.
+ */
 export async function safeFile(rootPath: string, relPath: string): Promise<string> {
   if (typeof relPath !== 'string' || relPath === '' || isAbsolute(relPath) || relPath.includes('\0')) {
     throw refuse('invalid_params', 'A relative file path is required.')
   }
   const rootReal = await realpath(resolve(rootPath))
+  const path = resolve(rootReal, relPath)
+  if (path === rootReal || !isWithin(rootReal, path)) throw refuse('not_permitted', 'The file is outside the workspace.')
   let fileReal: string
+  let folderReal: string
   try {
-    fileReal = await realpath(resolve(rootReal, relPath))
+    fileReal = await realpath(path)
+    folderReal = await realpath(dirname(path))
   } catch {
     throw refuse('invalid_params', 'File not found.')
   }
-  const rel = relative(rootReal, fileReal)
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+  if (!isWithin(rootReal, fileReal) && !isWithin(folderReal, fileReal)) {
     throw refuse('not_permitted', 'The file is outside the workspace.')
   }
   return fileReal
@@ -570,10 +583,15 @@ export function rankTargets(targets: AgentTarget[]): AgentTarget[] {
   )
 }
 
-/** Candidate paths of Orca's own CLI: next to the app first, then whatever PATH finds. */
-export function cliCandidates(platform: string, execPath: string): string[] {
+/**
+ * Candidate paths of Orca's own CLI: in the resources folder Orca names, then next to the app, then
+ * whatever PATH finds. The worker may run on a runtime inside `resources`, so `execPath` alone is
+ * not enough.
+ */
+export function cliCandidates(platform: string, execPath: string, resourcesPath?: string): string[] {
   const exe = platform === 'win32' ? 'orca.exe' : 'orca'
-  return [join(dirname(execPath), 'resources', 'bin', exe), exe]
+  const bundled = resourcesPath ? [join(resourcesPath, 'bin', exe)] : []
+  return [...bundled, join(dirname(execPath), 'resources', 'bin', exe), exe]
 }
 
 /**
@@ -582,7 +600,7 @@ export function cliCandidates(platform: string, execPath: string): string[] {
  */
 async function runOrcaCli(args: string[], timeoutMs = 30000): Promise<unknown> {
   let lastError: Error | null = null
-  for (const command of cliCandidates(process.platform, process.execPath)) {
+  for (const command of cliCandidates(process.platform, process.execPath, process.env.ORCA_APP_RESOURCES_PATH)) {
     if (command.includes('/') || command.includes('\\')) {
       try {
         await stat(command)
@@ -636,13 +654,21 @@ async function listChats(orca: OrcaWorkerApi): Promise<Array<AgentTarget & { pat
   return parseChats(json, focused.root?.path ?? '', focused.root?.id).map((t) => ({ ...t, path: paths.get(t.id) ?? '' }))
 }
 
-/** Every place a question can go: built-in chats and agent terminals, best first. */
-export async function listTargets(orca: OrcaWorkerApi): Promise<AgentTarget[]> {
+/**
+ * Every place a question can go: built-in chats and agent terminals, best first. `chatError` says
+ * why the chats could not be listed, so a failure is not shown as "no open chat".
+ */
+export async function listTargets(orca: OrcaWorkerApi): Promise<{ agents: AgentTarget[]; chatError?: string }> {
+  let chatError: string | undefined
   const [chats, terminals] = await Promise.all([
-    listChats(orca).catch(() => []),
+    listChats(orca).catch((error: unknown) => {
+      chatError = error instanceof Error ? error.message : String(error)
+      return []
+    }),
     listTerminalAgents(orca).catch(() => [])
   ])
-  return rankTargets([...chats.map(({ path: _path, ...t }) => t), ...terminals])
+  const agents = rankTargets([...chats.map(({ path: _path, ...t }) => t), ...terminals])
+  return chatError ? { agents, chatError } : { agents }
 }
 
 /** Sends a prompt to a built-in chat (queued behind a running turn) and shows its workspace. */
@@ -770,7 +796,7 @@ export default function activate(orca: OrcaWorkerApi, runCli = runOrcaCli): void
     await copyToClipboard(text)
     return { copied: true }
   })
-  orca.panels.handle('lev.agents', async () => ({ agents: await listTargets(orca) }))
+  orca.panels.handle('lev.agents', () => listTargets(orca))
   orca.panels.handle('lev.ask', async ({ targetId, prompt }) => {
     if (typeof prompt !== 'string' || !prompt.trim()) throw refuse('invalid_params', 'The question is empty.')
     if (prompt.length > MAX_PROMPT) throw refuse('too_large', 'The question and code are too long.')

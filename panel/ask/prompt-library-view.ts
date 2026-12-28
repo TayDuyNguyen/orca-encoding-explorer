@@ -264,8 +264,10 @@ export function openPromptLibrary(trigger: HTMLButtonElement, sent: (name: strin
   }, (error: unknown) => {
     if (id === opening) status.textContent = 'Could not load prompts: ' + errorText(error)
   })
-  void orca.plugin.request('lev.agents', undefined).then(({ agents }) => {
-    if (id === opening) setTargets(agents)
+  void orca.plugin.request('lev.agents', undefined).then(({ agents, chatError }) => {
+    if (id !== opening) return
+    setTargets(agents)
+    if (chatError) status.textContent = 'Could not list open chats: ' + chatError
   }, (error: unknown) => {
     if (id !== opening) return
     setTargets([])

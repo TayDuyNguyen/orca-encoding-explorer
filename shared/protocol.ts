@@ -132,7 +132,7 @@ declare module 'orca' {
     }
     /** Built-in chats and agent terminals, those of the focused workspace first. */
     'lev.agents': {
-      output: { agents: AgentTarget[] }
+      output: { agents: AgentTarget[]; chatError?: string }
     }
     /** Sends a prompt to one of them (Enter is pressed for the user), then shows it. */
     'lev.ask': {

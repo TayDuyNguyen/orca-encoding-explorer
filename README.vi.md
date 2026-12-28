@@ -78,7 +78,7 @@ luôn hiện. **Home** quay về workspace đang focus, còn **Prompts** mở th
 - **Chỉ 2 loại gốc.** Workspace local đang focus trong Orca (kiểm tra lại mỗi lần gọi, SSH bị từ chối), hoặc thư mục local do chính bạn gõ đường dẫn. Đường dẫn phải tuyệt đối. Sau đó panel chỉ gửi id, không gửi đường dẫn.
 - **Từ chối:**
   - đường dẫn tuyệt đối, đường dẫn có `..`;
-  - file mà sau khi theo symlink lại nằm ngoài workspace;
+  - file lẻ là symlink trỏ ra ngoài workspace (thư mục liên kết symlink/junction thì vẫn mở xem được, kể cả khi đích nằm ngoài workspace, nhưng không tạo/sửa/xoá trong đó);
   - file lớn hơn 64 MiB.
 - **Đọc theo khúc 512 KiB**, vì mỗi câu trả lời của worker tối đa 1 MiB.
 - **Hiện tất cả như Explorer của Orca:** file/thư mục ẩn (`.env`, `.git`, `.claude`…) và `node_modules`, `vendor` đều có trong cây và mở được. Cây nạp từng thư mục khi bạn mở nên không giới hạn số file (tối đa 10.000 mục mỗi thư mục).

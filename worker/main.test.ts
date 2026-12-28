@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { MATERIAL } from '../shared/material'
 import * as main from './main'
+import { fileOp } from './files/file-ops'
 import { MATERIAL_SVGS } from './icons/material-svgs'
 
 // "日本語" in Shift-JIS, then CRLF.
@@ -534,4 +535,26 @@ test('git status arguments: porcelain v1, NUL-separated, branch line, ignored an
   assert.deepEqual(main.GIT_STATUS_ARGS, [
     'status', '--porcelain=v1', '-z', '-b', '--ignored=matching', '--untracked-files=normal', '--', '.'
   ])
+})
+
+test('Orca CLI is looked up in the resources folder first, even from a runtime inside it', () => {
+  const found = main.cliCandidates('win32', join('r', 'runtime', 'orca-runtime.exe'), 'r')
+  assert.equal(found[0], join('r', 'bin', 'orca.exe'))
+  assert.equal(found[found.length - 1], 'orca.exe')
+  assert.equal(main.cliCandidates('linux', join('app', 'orca'))[0], join('app', 'resources', 'bin', 'orca'))
+})
+
+test('a linked folder outside the workspace can be browsed and read, but not written', async () => {
+  const fx = await fixture()
+  // A junction needs no extra rights on Windows; other systems make a normal symlink.
+  await symlink(fx.outside, join(fx.root, 'linked'), 'junction')
+  const worker = await mountWorker(main, { host: hostFor(fx.root) })
+  const dir = (await worker.request('lev.dir', { rootId: 'w1', path: 'linked' })) as { entries: Array<{ name: string }> }
+  assert.ok(dir.entries.some((entry) => entry.name === 'secret.txt'))
+  const read = (await worker.request('lev.read', { rootId: 'w1', path: 'linked/secret.txt', offset: 0 })) as { size: number }
+  assert.ok(read.size > 0)
+  await assert.rejects(worker.request('lev.dir', { rootId: 'w1', path: 'linked/../..' }))
+  await assert.rejects(fileOp(fx.root, 'newFile', 'linked', 'x.txt'))
+  await worker.deactivate()
+  await fx.done()
 })
